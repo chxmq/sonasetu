@@ -5,7 +5,7 @@
 {% for r in reasons.get(key, []) %}<div class="heard"><small>He said:</small> {{ r.body or "" }}
   {%- if r.media and not r.media.startswith("wa:") %}<audio controls preload="none" src="/media/{{ r.id }}"></audio>{% endif %}</div>{% endfor %}
 {%- set d = delivery.get(key) %}
-{%- if d and d.status in ("sent", "delivered", "read", "failed") %}<br><small{% if d.status == "failed" %} class="bad"{% endif %}>WhatsApp: {{ d.status }}{% if d.status == "failed" and d.error %}. {{ d.error }}{% endif %}</small>{% endif %}
+{%- if d and d.status in DELIVERY %}<br><small{% if d.status == "failed" %} class="bad"{% endif %}>WhatsApp: {{ DELIVERY[d.status] }}{% if d.status == "failed" and d.error %}. {{ d.error }}{% endif %}</small>{% endif %}
 {%- endmacro %}
 {% block main %}
 <p><a href="/karigars/{{ rel.id }}">← {{ rel.name }}</a></p>
@@ -17,6 +17,16 @@
     due {{ job.due_date|dmy }}{% if job.occasion_date %} · customer's occasion {{ job.occasion_date|dmy }}{% endif %}</p>
 </hgroup>
 <p><span class="status">{{ STATUS[status] }}</span></p>
+{% if status == "open" %}
+<details>
+  <summary>Change the due date</summary>
+  <form method="post" action="/jobs/{{ job.id }}/due-date" class="grid">
+    <label>New due date <input type="date" name="due_date" required></label>
+    <label>Reason (the karigar sees it) <input name="reason" maxlength="200" required></label>
+    <button class="outline small">Change and tell him</button>
+  </form>
+</details>
+{% endif %}
 
 <section>
   <h2>Gold out and back</h2>
@@ -30,7 +40,7 @@
         <tr{% if e.void_at %} class="void"{% endif %}>
           <td class="d">{{ e.created_at|when }}</td>
           <td>{{ KIND[e.kind] }}{% if e.pieces %}, {{ e.pieces }} pieces{% endif %}{% if e.note %}<br><small>{{ e.note }}</small>{% endif %}
-            {%- if e.kind == "issue" and not e.void_at %}<br><small><a href="/entries/{{ e.id }}/challan">Challan SS/{{ e.id }}</a></small>{% endif %}</td>
+            {%- if e.kind == "issue" and not e.void_at %}<br><small><a href="/entries/{{ e.id }}/challan">Challan {{ numbers[e.id] }}</a></small>{% endif %}</td>
           <td class="n">{{ e.gross_mg|g }}</td>
           <td class="n">{{ e.stone_mg|g if e.stone_mg }}</td>
           <td class="n">{{ e.touch_bp|pct }}<br><small>{{ METHOD[e.touch_method] }}</small>
@@ -38,7 +48,7 @@
           <td class="n">{{ e.fine_mg|g }}</td>
           <td>
             {%- if e.void_at %}<span class="plain">Cancelled: {{ e.void_reason }}</span>
-            {%- elif e.ack == "confirm" %}Confirmed
+            {%- elif e.ack == "confirm" %}Confirmed{% if e.ack_via == "sim" %} <small>(demo phone)</small>{% endif %}
             {%- elif e.ack == "dispute" %}<span class="bad">Says it is wrong{% if e.ack_note %}: {{ e.ack_note }}{% endif %}</span>
             {%- else %}Awaiting reply{% endif %}
             {{ talk("entry:%d" % e.id) }}

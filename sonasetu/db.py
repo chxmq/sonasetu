@@ -1,10 +1,11 @@
-"""SQLite schema and connections.
+"""SQLite schema, connections and write transactions.
 
 The jeweller writes entries, settlements and payments. The karigar answers each one once (ack).
 Nothing is edited or deleted: a mistake is cancelled with a reason (void) and written again.
 """
 import os
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 
 LANGS = ("hi", "en")
@@ -16,8 +17,8 @@ KINDS = ("issue", "receipt", "scrap")
 TOUCH_METHODS = ("declared", "touchstone", "karat_meter", "xrf", "hallmark", "refiner")
 PAY_MODES = ("upi", "cash")
 CONFIRMABLE = ("entry", "settlement", "payment")  # what the karigar confirms or disputes
-APPEND_ONLY = CONFIRMABLE + ("ack", "void", "job")
-SCHEMA_VERSION = 2  # raise when the schema changes; an older database then refuses to start
+APPEND_ONLY = CONFIRMABLE + ("ack", "void", "job", "due_change")
+SCHEMA_VERSION = 3  # raise when the schema changes; an older database then refuses to start
 
 
 def _in(values: tuple) -> str:
@@ -32,22 +33,24 @@ CREATE TABLE IF NOT EXISTS jeweller (
   pass_hash TEXT NOT NULL,
   upi_vpa TEXT,
   gstin TEXT,
-  address TEXT
+  address TEXT,
+  session_epoch INTEGER NOT NULL DEFAULT 0      -- raised on logout, which ends every open session
 );
-CREATE TABLE IF NOT EXISTS karigar (            -- one per phone, shared by every jeweller he works for
+CREATE TABLE IF NOT EXISTS karigar (            -- a phone number; each jeweller keeps his own details for it
   id INTEGER PRIMARY KEY,
-  name TEXT NOT NULL,
   phone TEXT NOT NULL UNIQUE,
-  lang TEXT NOT NULL CHECK (lang IN {_in(LANGS)}),
-  upi_vpa TEXT
+  opted_out_at TEXT                             -- he sent STOP: nothing is sent to him except replies
 );
 CREATE TABLE IF NOT EXISTS relationship (       -- one jeweller's account with one karigar
   id INTEGER PRIMARY KEY,
   jeweller_id INTEGER NOT NULL REFERENCES jeweller(id),
   karigar_id INTEGER NOT NULL REFERENCES karigar(id),
+  name TEXT NOT NULL,
+  lang TEXT NOT NULL CHECK (lang IN {_in(LANGS)}),
+  upi_vpa TEXT,
   party_type TEXT NOT NULL CHECK (party_type IN {_in(PARTY_TYPES)}),
   cap_fine_mg INTEGER CHECK (cap_fine_mg > 0),  -- most fine gold he may hold; NULL = no limit
-  gstin TEXT,                                   -- this jeweller's record of him, for job-work challans
+  gstin TEXT,                                   -- for job-work challans
   address TEXT,
   state_code TEXT,
   UNIQUE (jeweller_id, karigar_id)
@@ -62,8 +65,15 @@ CREATE TABLE IF NOT EXISTS job (                -- an order and its agreed terms
   basis TEXT NOT NULL CHECK (basis IN {_in(BASES)}),
   labour_basis TEXT NOT NULL CHECK (labour_basis IN {_in(LABOUR_BASES)}),
   labour_paise INTEGER NOT NULL CHECK (labour_paise >= 0),
-  due_date TEXT NOT NULL,
+  due_date TEXT NOT NULL,                       -- as first agreed; see due_change and job_now
   occasion_date TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS due_change (         -- a new due date, agreed later
+  id INTEGER PRIMARY KEY,
+  job_id INTEGER NOT NULL REFERENCES job(id),
+  due_date TEXT NOT NULL,
+  reason TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS entry (              -- one weighing: gold out, or work or scrap back
@@ -106,6 +116,7 @@ CREATE TABLE IF NOT EXISTS ack (                -- the karigar's one answer
   subject_id INTEGER NOT NULL,
   action TEXT NOT NULL CHECK (action IN ('confirm', 'dispute')),
   note TEXT,
+  via TEXT NOT NULL CHECK (via IN ('whatsapp', 'sim')),  -- sim: answered on the demo phone, never a real karigar
   at TEXT NOT NULL,
   UNIQUE (subject, subject_id)
 );
@@ -118,7 +129,7 @@ CREATE TABLE IF NOT EXISTS void (               -- the jeweller cancelling somet
 );
 CREATE TABLE IF NOT EXISTS message (            -- WhatsApp and simulator traffic; a log, not the ledger
   id INTEGER PRIMARY KEY,
-  phone TEXT NOT NULL,                          -- the other end: a karigar, or a jeweller for escalations
+  phone TEXT NOT NULL,                          -- the other end: a karigar, or a jeweller for alerts
   karigar_id INTEGER REFERENCES karigar(id),
   jeweller_id INTEGER REFERENCES jeweller(id),  -- the jeweller it concerns; NULL = all of the karigar's jewellers
   channel TEXT NOT NULL CHECK (channel IN ('whatsapp', 'sim')),
@@ -133,16 +144,26 @@ CREATE TABLE IF NOT EXISTS message (            -- WhatsApp and simulator traffi
   wamid TEXT UNIQUE,                            -- WhatsApp's message id; repeats are ignored
   dedupe_key TEXT UNIQUE,                       -- one reminder per job per day
   status TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,          -- tries at handling (incoming) or sending (outgoing)
   error TEXT,
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS message_karigar ON message (karigar_id, id);
-CREATE INDEX IF NOT EXISTS message_pending ON message (status) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS message_phone ON message (phone, direction, id);
+CREATE INDEX IF NOT EXISTS message_status ON message (status);
+CREATE VIEW IF NOT EXISTS job_now AS            -- a job with its latest agreed due date
+  SELECT j.id, j.relationship_id, j.title, j.work_type, j.target_touch_bp, j.wastage_bp, j.basis, j.labour_basis,
+         j.labour_paise,
+         COALESCE((SELECT d.due_date FROM due_change d WHERE d.job_id = j.id ORDER BY d.id DESC LIMIT 1), j.due_date)
+           AS due_date,
+         j.occasion_date, j.created_at
+  FROM job j;
 """
 for _t in CONFIRMABLE:
     SCHEMA += f"""
 CREATE VIEW IF NOT EXISTS {_t}_all AS
-  SELECT x.*, a.action AS ack, a.note AS ack_note, a.at AS ack_at, v.reason AS void_reason, v.at AS void_at
+  SELECT x.*, a.action AS ack, a.note AS ack_note, a.via AS ack_via, a.at AS ack_at,
+         v.reason AS void_reason, v.at AS void_at
   FROM {_t} x
   LEFT JOIN ack a ON a.subject = '{_t}' AND a.subject_id = x.id
   LEFT JOIN void v ON v.subject = '{_t}' AND v.subject_id = x.id;
@@ -158,26 +179,48 @@ class StaleDatabase(RuntimeError):
     pass
 
 
+def path() -> Path:
+    return Path(os.environ.get("SONASETU_DB", "sonasetu.db"))
+
+
 def connect() -> sqlite3.Connection:
-    # shortcut: one SQLite file, enough for one small server; move to Postgres when the app needs a second instance.
-    # isolation_level=None: transactions are opened and closed by the caller (see app.get_conn).
-    path = Path(os.environ.get("SONASETU_DB", "sonasetu.db"))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+    # shortcut: one SQLite file and one server process; move to Postgres before running a second instance.
+    # isolation_level=None: transactions are opened and closed explicitly, with write() below.
+    db_path = path()
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_path, isolation_level=None, check_same_thread=False, timeout=15)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
 
+@contextmanager
+def write(conn: sqlite3.Connection):
+    """One write transaction. Everything inside commits together, or nothing does.
+
+    BEGIN IMMEDIATE takes the write lock up front, so checks inside (such as the gold limit) cannot race.
+    Open it inside the request's own code, never in a FastAPI dependency: a dependency runs on a different
+    worker thread from the route, and holding the lock across that hand-off starves the thread pool.
+    """
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield conn
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    conn.execute("COMMIT")
+
+
 def init() -> None:
-    # shortcut: no migrations. After a schema change, delete the database file and seed again.
+    # shortcut: no migrations. Bump SCHEMA_VERSION on a change; an old database then refuses to start, and real
+    # data has to be carried over by hand (back it up first: python -m sonasetu.admin backup).
     conn = connect()
     try:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         has_tables = conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'jeweller'").fetchone()
         if has_tables and version != SCHEMA_VERSION:
             raise StaleDatabase(f"The database is from an older version of SonaSetu (schema {version}, need "
-                                f"{SCHEMA_VERSION}). Delete it and run: uv run python -m sonasetu.seed")
+                                f"{SCHEMA_VERSION}). Back it up, then delete it and run: uv run python -m sonasetu.seed")
         # WAL does not work on network file shares such as Azure App Service's /home; set SQLITE_JOURNAL=DELETE there.
         journal = os.environ.get("SQLITE_JOURNAL", "WAL").upper()
         if journal not in ("WAL", "DELETE"):

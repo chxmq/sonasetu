@@ -11,17 +11,18 @@
     <label>Gold rate for the value (₹ per gram of fine gold) <input name="rate" inputmode="decimal" value="{{ rate }}" placeholder="7000"></label>
     <button class="outline small">Show value</button>
   </form>
-  <p><button class="small" onclick="window.print()">Print</button>
+  <p><button class="small" type="button" data-print>Print</button>
     <small>Prints three copies. Prepared from your SonaSetu records for your CA to check. SonaSetu does not file anything with GST.</small></p>
 </div>
 {% for copy in copies %}
 <article class="challan">
+  {% if entry.void_at %}<p class="cancelled">CANCELLED: {{ entry.void_reason }}</p>{% endif %}
   <header>
     <strong>Delivery challan for job work</strong> <span class="copy">{{ copy }}</span><br>
     <small>Goods sent for job work under section 143 of the CGST Act, 2017, without payment of tax. To be returned by {{ return_by|dmy }}.</small>
   </header>
   <table>
-    <tr><th>Challan no.</th><td>{{ number }}</td><th>Date</th><td>{{ entry.created_at|when }}</td></tr>
+    <tr><th>Challan no.</th><td>{{ number }}</td><th>Date</th><td>{{ entry.created_at|when_full }}</td></tr>
     <tr><th>From</th><td>{{ shop.name }}<br>{{ shop.address or "(address not set)" }}<br>GSTIN {{ shop.gstin or "(not set)" }}</td>
         <th>To (job worker)</th><td>{{ rel.name }}<br>{{ rel.address or "(address not set)" }}<br>
           {% if rel.gstin %}GSTIN {{ rel.gstin }}{% else %}Unregistered{% if state %}, {{ state }}{% endif %}{% endif %}</td></tr>

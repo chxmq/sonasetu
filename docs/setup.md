@@ -21,7 +21,22 @@ Each is optional. Without it, that part is switched off and the rest of SonaSetu
    `https://<your app>/webhook/whatsapp`. Verify token: the string from step 6. Then subscribe to the
    **messages** field.
 8. From each tester phone, send "hi" to the test number. WhatsApp lets a business send free-form messages
-   only within 24 hours of the person's last message, so do this before a demo.
+   only within 24 hours of the person's last message. SonaSetu holds anything sent outside that window and
+   delivers it the moment he writes again.
+9. So that held messages reach people who have not written recently, create one template:
+   **WhatsApp Manager → Message templates → Create template**, category **Utility**, name `sonasetu_update`,
+   in two languages:
+   - Hindi (`hi`): `SonaSetu पर {{1}} से जुड़ा एक नया अपडेट है। देखने के लिए नीचे दबाएँ।`
+   - English (`en`): `You have a new update on SonaSetu about {{1}}. Tap below to see it.`
+
+   Add one **Quick reply** button: `देखें` in Hindi, `Show` in English. When Meta approves it, set
+   `WHATSAPP_TEMPLATE=sonasetu_update`. SonaSetu then sends it at most once a day to someone whose messages are
+   waiting (`{{1}}` is the jeweller's name for a karigar, or the karigar's name for a jeweller's alert), and his
+   tap delivers everything that was held.
+
+Karigars and jewellers in the demo data have made-up 555 numbers, which no real phone can have. SonaSetu never
+messages them, and only they can be answered on the app's simulated phone. A real karigar answers only on
+WhatsApp, so no shop can confirm a line on his behalf.
 
 In the app, give each karigar the same phone number he uses on WhatsApp.
 
@@ -46,8 +61,9 @@ APP=sonasetu-demo RG=sonasetu LOC=centralindia
 az group create -n $RG -l $LOC
 az appservice plan create -g $RG -n $APP-plan --is-linux --sku B1 -l $LOC
 az webapp create -g $RG -p $APP-plan -n $APP --runtime "PYTHON:3.12"
+az webapp update -g $RG -n $APP --https-only true
 az webapp config set -g $RG -n $APP --always-on true \
-  --startup-file "python -m uvicorn sonasetu.app:app --host 0.0.0.0 --port 8000"
+  --startup-file "python -m uvicorn sonasetu.app:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips=*"
 az webapp config appsettings set -g $RG -n $APP --settings SCM_DO_BUILD_DURING_DEPLOYMENT=true \
   SONASETU_ENV=prod SONASETU_DB=/home/data/sonasetu.db MEDIA_DIR=/home/data/media SQLITE_JOURNAL=DELETE \
   SEED_DEMO=1 SESSION_SECRET=$(openssl rand -hex 32) CRON_TOKEN=$(openssl rand -hex 24) DEMO_PASSWORD=<choose one>
@@ -59,6 +75,18 @@ curl https://$APP.azurewebsites.net/health
 
 `/home` on App Service survives restarts and redeploys, so the database stays. SQLite's WAL mode does not work
 on that file share, which is why `SQLITE_JOURNAL=DELETE` is set. Keep one instance and one worker.
+
+**Shop accounts.** There is no public sign-up. Add each jeweller from a shell on the server (App Service:
+**SSH** in the portal) or locally against the same database:
+
+```sh
+python -m sonasetu.admin add-shop "Lakshmi Jewellers" 9845012345   # asks for the password
+python -m sonasetu.admin set-password 9845012345                   # also logs out every session
+python -m sonasetu.admin backup /home/data/manual-copy.db
+```
+
+**Backups.** The server copies the database once a day to `/home/data/backups/` and keeps the last 14.
+Download them now and then with the portal's file browser (Kudu) or `az webapp ssh`.
 
 ## 5. The reminder schedule
 

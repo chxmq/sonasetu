@@ -10,7 +10,7 @@ from datetime import timedelta
 from . import db, service
 
 PHONE = "5550000001"
-PASSWORD = os.environ.get("DEMO_PASSWORD", "sonasetu-demo")
+PASSWORD = os.environ.get("DEMO_PASSWORD") or ("" if os.environ.get("SONASETU_ENV") == "prod" else "sonasetu-demo")
 
 
 def main() -> None:
@@ -19,6 +19,8 @@ def main() -> None:
     if conn.execute("SELECT 1 FROM jeweller").fetchone():
         print("There is data already. Delete sonasetu.db to start again.")
         return
+    if not PASSWORD:
+        raise SystemExit("Set DEMO_PASSWORD: the demo shop is not created with the default password in production.")
     today = service.today()
     conn.execute("BEGIN")
     shop = service.add_jeweller(conn, "Demo Jewellers", PHONE, PASSWORD, "demojewellers@upi")
@@ -32,7 +34,7 @@ def main() -> None:
     def line(rel, job, kind, gross, touch, method, stone=0, pieces=0, answer="confirm"):
         entry = service.add_entry(conn, shop, job, kind, gross, stone, touch, method, pieces)
         if answer:
-            service.ack(conn, karigar_of(rel), "entry", entry, answer)
+            service.ack(conn, karigar_of(rel), "entry", entry, answer, via="sim")
 
     # 1. In progress: 24K given in two lots for 22K work, part of it back and awaiting his answer.
     necklace = service.create_job(conn, shop, ravi, "Bridal necklace set", "plain", 9160, 300, "issued", "per_gram",

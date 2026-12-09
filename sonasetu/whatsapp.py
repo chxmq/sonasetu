@@ -11,10 +11,13 @@ import os
 from . import net
 
 WINDOW_CLOSED = 131047  # Meta: more than 24 hours since the person last messaged the business
+SHOW = "show"           # the quick-reply payload on the template that asks someone to open the chat
 
 
 class Failed(Exception):
-    pass
+    def __init__(self, message: str, transient: bool = False):
+        super().__init__(message)
+        self.transient = transient  # a network problem, rate limit or server error: try again later
 
 
 def configured() -> bool:
@@ -83,14 +86,29 @@ def send(to: str, body: str, buttons: list | None = None) -> str:
             "action": {"buttons": [{"type": "reply", "reply": {"id": i, "title": t}} for i, t in buttons]}}}
     else:
         message = {"type": "text", "text": {"body": body}}
+    return _post(to, message)
+
+
+def send_template(to: str, name: str, lang: str, param: str) -> str:
+    """An approved template (needed outside the 24-hour window) with one text parameter and a quick-reply button.
+
+    Create it in WhatsApp Manager under the same name in Hindi (hi) and English (en); see docs/setup.md.
+    """
+    return _post(to, {"type": "template", "template": {"name": name, "language": {"code": lang}, "components": [
+        {"type": "body", "parameters": [{"type": "text", "text": param}]},
+        {"type": "button", "sub_type": "quick_reply", "index": "0", "parameters": [{"type": "payload", "payload": SHOW}]},
+    ]}})
+
+
+def _post(to: str, message: dict) -> str:
     try:
         data = net.request("POST", f"{_graph()}/{os.environ['WHATSAPP_PHONE_NUMBER_ID']}/messages", headers=_auth(),
                            json_body={"messaging_product": "whatsapp", "recipient_type": "individual", "to": to, **message})
         return json.loads(data)["messages"][0]["id"]
     except net.Failed as e:
-        raise Failed(_explain(e.detail) or str(e)) from None
+        raise Failed(_explain(e.detail) or str(e), transient=e.transient) from None
     except (KeyError, IndexError, ValueError) as e:
-        raise Failed(f"Unexpected reply from WhatsApp: {e}") from None
+        raise Failed(f"Unexpected reply from WhatsApp: {e}", transient=True) from None
 
 
 def _explain(detail: str) -> str | None:
@@ -99,7 +117,7 @@ def _explain(detail: str) -> str | None:
     except (ValueError, KeyError, TypeError):
         return None
     if error.get("code") == WINDOW_CLOSED:
-        return "Not delivered: the karigar has not messaged in 24 hours, so WhatsApp only allows a template"
+        return "Not delivered: he has not messaged in 24 hours, so WhatsApp only allows a template"
     return f"{error.get('code')}: {error.get('message')}"
 
 

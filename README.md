@@ -14,9 +14,11 @@ uv run pytest
 ```
 
 Open http://localhost:8000 and log in with phone `5550000001` and the password in `sonasetu/seed.py`
-(or `DEMO_PASSWORD`). The **Karigar's phone** page shows what each karigar receives and lets you answer as
-him: tap a button, type a question, or upload a voice note. WhatsApp, voice and the AI parts switch on when
-their keys are set; see `.env.example` and `docs/setup.md`.
+(or `DEMO_PASSWORD`). The **Karigar's phone** page shows what each karigar receives. For the demo karigars
+(made-up 555 numbers, which no real phone can have, and which are never messaged) you can answer as him: tap a
+button, type a question, or upload a voice note. Real karigars can only answer on WhatsApp. WhatsApp, voice and
+the AI parts switch on when their keys are set; see `.env.example` and `docs/setup.md`. Real shop accounts are
+added with `python -m sonasetu.admin add-shop`.
 
 ## What it does
 
@@ -45,6 +47,18 @@ their keys are set; see `.env.example` and `docs/setup.md`.
 - He can ask, by text or voice note, "how much gold do I have?", "what is waiting for me?", "where is order 12?".
   On WhatsApp he sees his account with every jeweller he works for.
 - Reminders before and after the due date. If he goes silent after the due date, the jeweller is told.
+- His first message says how to stop them: STOP stops everything except replies, START turns them back on.
+
+**Running it:**
+- WhatsApp only allows free-form messages within 24 hours of the person's last message. Anything outside that
+  window is held and delivered the moment he writes; an approved template (`docs/setup.md`) asks him, at most
+  once a day, to open the chat.
+- Nothing is lost on a crash or restart: incoming messages are stored before WhatsApp is told "ok", and a
+  background sweep every minute retries anything not yet handled or not yet sent (temporary failures only).
+- A database backup every day (14 kept). Voice notes are deleted after 90 days, and messages from unknown
+  numbers after 30.
+- Security headers, a strict content security policy, a 6 MB request limit, login lockout per phone and
+  address, constant-time login, and logout that ends the shop's sessions on every device.
 
 ## How it is put together
 
@@ -68,10 +82,12 @@ model. Confirming is always a button tap, handled by plain code.
 
 ## Tests
 
-`uv run pytest` runs about 270 tests with no network access: random checks of the arithmetic, every message
+`uv run pytest` runs about 300 tests with no network access: random checks of the arithmetic, every message
 in both languages against WhatsApp's limits, every action in every job state, a race on the gold limit,
 WhatsApp webhooks shaped like Meta's, fake Sarvam/Lyzr/Claude replies (including failures and attempts to talk
-the model into another karigar's figures), and a sweep that every page needs a login.
+the model into another karigar's figures), a sweep that every page needs a login, 60 simultaneous requests
+against a real server, and one test for each finding of an independent production-readiness review
+(`tests/test_production.py`).
 
 ## Assumptions still to check with jewellers and karigars
 
@@ -82,6 +98,7 @@ the model into another karigar's figures), and a sweep that every page needs a l
 
 ## What this does not claim
 
-It does not test or certify purity, verify weights, file GST returns, or handle money. Touch and weight are what
+It does not test or certify purity, verify weights, file GST returns, or handle money. It runs as one
+server process on SQLite; a second instance would need Postgres first. Touch and weight are what
 the jeweller enters. UPI payments go from bank to bank; the app only records that both sides say it happened.
 The challan and CSV are prepared from the ledger for a CA to check.

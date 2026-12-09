@@ -11,10 +11,13 @@ from sonasetu.ledger import Refused
 TODAY = service.today()
 
 
-def shop(conn, cap_mg=120_000, **terms):
-    """A jeweller, a karigar with a gold limit, and a job at 3% wastage on issued gold and Rs 450 a gram."""
-    jeweller = service.add_jeweller(conn, "Test Shop", "5550000001", "pw", "shop@upi")
-    rel = service.add_karigar(conn, jeweller, "Ravi", "5550000002", "hi", "karigar", cap_mg, "ravi@upi")
+def shop(conn, cap_mg=120_000, karigar_phone="5550000002", shop_phone="5550000001", **terms):
+    """A jeweller, a karigar with a gold limit, and a job at 3% wastage on issued gold and Rs 450 a gram.
+
+    The default numbers are demo numbers (555...), which the simulated phone can answer and WhatsApp never gets.
+    """
+    jeweller = service.add_jeweller(conn, "Test Shop", shop_phone, "pw", "shop@upi")
+    rel = service.add_karigar(conn, jeweller, "Ravi", karigar_phone, "hi", "karigar", cap_mg, "ravi@upi")
     job = service.create_job(conn, jeweller, rel, "Necklace", "plain", 9160, 300, "issued", "per_gram", 45_000,
                              terms.get("due", TODAY + timedelta(days=5)), terms.get("occasion"))
     karigar = conn.execute("SELECT karigar_id FROM relationship WHERE id = ?", (rel,)).fetchone()[0]

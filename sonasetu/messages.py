@@ -69,6 +69,10 @@ _T = {
         no_voice="Sorry, voice notes are not working right now. Please type your question, or tap a button.",
         not_heard="Sorry, I could not hear that clearly. Please send it again, or type it.",
         no_account="You have no account here yet.",
+        notice="SonaSetu keeps this record for you and your jeweller. Reply STOP to stop these messages.",
+        stopped="You will not get any more messages from SonaSetu. Send START to get them again.",
+        started="You will get SonaSetu messages again.",
+        due_changed="{jeweller} changed the due date for order #{job}, {title}, to {date}. Reason: {reason}",
     ),
     "hi": dict(
         issue="{jeweller} ने ऑर्डर #{job}, {title} के लिए आपको सोना दिया।",
@@ -132,6 +136,10 @@ _T = {
         no_voice="माफ़ कीजिए, अभी वॉइस नोट काम नहीं कर रहे। कृपया सवाल लिखकर भेजें या बटन दबाएँ।",
         not_heard="माफ़ कीजिए, आवाज़ साफ़ नहीं सुनाई दी। दोबारा भेजें या लिखकर भेजें।",
         no_account="अभी यहाँ आपका कोई खाता नहीं है।",
+        notice="SonaSetu यह हिसाब आपके और आपके जौहरी के लिए रखता है। ये मैसेज बंद करने के लिए STOP लिखें।",
+        stopped="अब आपको SonaSetu से कोई मैसेज नहीं आएगा। फिर से पाने के लिए START लिखें।",
+        started="आपको SonaSetu के मैसेज फिर से मिलेंगे।",
+        due_changed="{jeweller} ने ऑर्डर #{job}, {title} की देने की तारीख बदलकर {date} कर दी है। कारण: {reason}",
     ),
 }
 
@@ -221,7 +229,8 @@ def reason_saved(lang: str, jeweller: str) -> str:
 
 
 def text(lang: str, key: str) -> str:
-    """A fixed sentence: not_open, nothing_pending, tap_hint, help, no_voice, not_heard, no_account, waiting."""
+    """A fixed sentence: not_open, nothing_pending, tap_hint, help, no_voice, not_heard, no_account, waiting, notice,
+    stopped, started."""
     return _T[lang][key]
 
 
@@ -247,6 +256,11 @@ def order_status(lang: str, j: dict) -> str:
     line = t["order_status"].format(job=j["job_id"], title=j["title"], jeweller=j["jeweller"],
                                     status=t["status"][j["status"]], date=dmy(j["due_date"]))
     return line + (t["order_gold"].format(gold=g(j["out_mg"])) if j["status"] == "open" and j["out_mg"] > 0 else "")
+
+
+def due_changed(lang: str, j, new_date: str, reason: str) -> str:
+    return _T[lang]["due_changed"].format(jeweller=j["jeweller"], job=j["id"], title=j["title"], date=dmy(new_date),
+                                          reason=reason)
 
 
 def order_not_found(lang: str, order: int) -> str:

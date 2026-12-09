@@ -9,7 +9,8 @@ from sonasetu.ledger import Refused
 from test_flow import TODAY, returned_job, shop
 from test_web import login
 
-KA, MH = "29AAGCB7383J1Z4", "27AAPFU0939F1ZV"  # GSTINs with valid check characters, Karnataka and Maharashtra
+KA, MH = "29AAGCB7383J1Z4", "27AAPFU0939F1ZV"
+FY = f"{TODAY.year if TODAY.month >= 4 else TODAY.year - 1}-{(TODAY.year + (1 if TODAY.month >= 4 else 0)) % 100:02d}"  # GSTINs with valid check characters, Karnataka and Maharashtra
 
 
 def test_gstin_check():
@@ -30,7 +31,7 @@ def test_challan_for_a_lot_of_gold(conn, client):
     service.update_karigar(conn, jeweller, rel, 120_000, None, "Kempanna Lane", "19")
     login(client)
     page = client.get("/entries/1/challan?rate=7000").text
-    for expected in ("SS/1", "Original for the job worker", "Triplicate for the jeweller", KA, "12 Avenue Road",
+    for expected in (f"SS/{FY}/0001", "Original for the job worker", "Triplicate for the jeweller", KA, "12 Avenue Road",
                      "Unregistered, West Bengal", "West Bengal (inter-state)", "7108", "99.900", "6,99,300.00"):
         assert expected in page, expected
     assert client.get("/entries/2/challan").status_code == 303  # finished work coming back has no challan
@@ -61,8 +62,8 @@ def test_csv_for_the_ca(conn, client):
     assert r.headers["content-type"].startswith("text/csv")
     assert [row["Direction"] for row in rows] == ["Sent to job worker", "Received back"]  # the cancelled line is left out
     sent, back = rows
-    assert (sent["Challan no."], sent["Fine gold"], sent["Value (Rs)"], sent["Job worker GSTIN"]) == ("SS/1", "99.900", "699300.00", MH)
-    assert (back["Original challan no(s)."], back["Fine gold"], back["Value (Rs)"]) == ("SS/1", "93.730", "")
+    assert (sent["Challan no."], sent["Fine gold"], sent["Value (Rs)"], sent["Job worker GSTIN"]) == (f"SS/{FY}/0001", "99.900", "699300.00", MH)
+    assert (back["Original challan no(s)."], back["Fine gold"], back["Value (Rs)"]) == (f"SS/{FY}/0001", "93.730", "")
     empty = client.get(f"/exports/job-work.csv?start=2020-01-01&end=2020-12-31").text
     assert len(empty.strip().splitlines()) == 1
 

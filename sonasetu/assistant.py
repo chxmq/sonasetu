@@ -70,7 +70,7 @@ def _claude(text: str) -> dict:
     global _claude_client
     _claude_client = _claude_client or anthropic.Anthropic(timeout=TIMEOUT, max_retries=0)
     response = _claude_client.messages.create(
-        model=os.environ.get("CLAUDE_MODEL", "claude-haiku-5-5"), max_tokens=256, system=PROMPT,
+        model=os.environ.get("CLAUDE_MODEL", "claude-haiku-5-5"), max_tokens=1024, system=PROMPT,
         output_config={"effort": "low", "format": {"type": "json_schema", "schema": SCHEMA}},
         messages=[{"role": "user", "content": text}])
     if response.stop_reason != "end_turn":
@@ -124,26 +124,25 @@ def rules(text: str) -> tuple[str, int | None]:
     return "help", None
 
 
-def answer(conn, karigar, intent: str, order: int | None, scope: int | None) -> list[dict]:
+def answer(conn, karigar_id: int, lang: str, intent: str, order: int | None, scope: int | None) -> list[dict]:
     """Replies as message fields (body, and buttons for anything he still has to answer).
 
     scope: the simulator's jeweller, so a jeweller's test phone never shows another shop's figures.
     On real WhatsApp it is None and the karigar sees all of his own jewellers.
     """
-    lang = karigar["lang"]
     if intent == "account":
-        rows = service.balances(conn, karigar["id"], scope)
+        rows = service.balances(conn, karigar_id, scope)
         return [dict(body="\n".join(messages.balance(lang, **b) for b in rows) if rows else
                      messages.text(lang, "no_account"))]
     if intent == "order" and order:
-        job = service.karigar_job(conn, karigar["id"], order, scope)
+        job = service.karigar_job(conn, karigar_id, order, scope)
         return [dict(body=messages.order_status(lang, job) if job else messages.order_not_found(lang, order))]
     if intent in ("pending", "confirm_hint"):
         replies = [dict(body=messages.text(lang, "tap_hint"))] if intent == "confirm_hint" else []
-        waiting = [m for m in service.feed(conn, karigar["id"], scope) if m.get("open")]
+        waiting = [m for m in service.feed(conn, karigar_id, scope) if m.get("open")]
         if not waiting:
             return replies + [dict(body=messages.text(lang, "nothing_pending"))]
         # shortcut: re-sends at most 5 open items; a karigar with more sees the rest after answering these.
-        return replies + [dict(body=m["text"], buttons=service.ack_buttons(lang, m["subject"], m["id"]),
+        return replies + [dict(body=m["text"], buttons=service.ack_buttons(m["lang"], m["subject"], m["id"]),
                                subject=m["subject"], subject_id=m["id"]) for m in waiting[:5]]
     return [dict(body=messages.text(lang, "help"))]

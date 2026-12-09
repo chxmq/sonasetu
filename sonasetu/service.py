@@ -14,7 +14,7 @@ import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from . import gst, ledger, messages
+from . import db, gst, ledger, messages
 from .ledger import Refused
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -49,6 +49,21 @@ def phone_id(text: str) -> str:
     return digits
 
 
+DEMO_PREFIX = "91555"  # Indian mobile numbers start with 6-9, so 555... can never reach a real person
+
+
+def is_demo(phone: str) -> bool:
+    """A made-up number for the demo. Only these can be answered on the simulated phone, and none is ever messaged."""
+    return phone.startswith(DEMO_PREFIX)
+
+
+def mobile(text: str) -> str:
+    phone = phone_id(text)
+    if not (phone[2] in "6789" or is_demo(phone)):
+        raise Refused("Enter a 10-digit Indian mobile number (it starts with 6, 7, 8 or 9)")
+    return phone
+
+
 def vpa(text: str | None) -> str | None:
     text = (text or "").strip()
     if not text:
@@ -65,41 +80,54 @@ def _hash(password: str, salt: bytes) -> str:
 
 
 def add_jeweller(conn: sqlite3.Connection, name: str, phone: str, password: str, upi_vpa: str | None = None) -> int:
+    if conn.execute("SELECT 1 FROM jeweller WHERE phone = ?", (phone_id(phone),)).fetchone():
+        raise Refused("A shop with this phone number already exists")
     salt = secrets.token_bytes(16)
     return conn.execute("INSERT INTO jeweller (name, phone, pass_hash, upi_vpa) VALUES (?, ?, ?, ?)",
-                        (text(name, "Shop name", 60), phone_id(phone), f"{salt.hex()}:{_hash(password, salt)}",
+                        (text(name, "Shop name", 60), mobile(phone), f"{salt.hex()}:{_hash(password, salt)}",
                          vpa(upi_vpa))).lastrowid
+
+
+_UNKNOWN = f"{'00' * 16}:{'00' * 64}"  # hashed against for unknown phones, so timing does not reveal which have accounts
 
 
 def login(conn: sqlite3.Connection, phone: str, password: str) -> int | None:
     try:
         row = conn.execute("SELECT id, pass_hash FROM jeweller WHERE phone = ?", (phone_id(phone),)).fetchone()
     except Refused:
-        return None
-    if not row:
-        return None
-    salt, digest = row["pass_hash"].split(":")
-    return row["id"] if hmac.compare_digest(_hash(password, bytes.fromhex(salt)), digest) else None
+        row = None
+    salt, digest = (row["pass_hash"] if row else _UNKNOWN).split(":")
+    ok = hmac.compare_digest(_hash(password, bytes.fromhex(salt)), digest)
+    return row["id"] if row and ok else None
+
+
+def set_password(conn, jeweller_id: int, password: str) -> None:
+    if len(password) < 10:
+        raise Refused("Use a password of at least 10 characters")
+    salt = secrets.token_bytes(16)
+    conn.execute("UPDATE jeweller SET pass_hash = ?, session_epoch = session_epoch + 1 WHERE id = ?",
+                 (f"{salt.hex()}:{_hash(password, salt)}", jeweller_id))
 
 
 # --- karigars ------------------------------------------------------------------------------------
 
 def add_karigar(conn, jeweller_id: int, name: str, phone: str, lang: str, party_type: str,
                 cap_fine_mg: int | None = None, upi_vpa: str | None = None) -> int:
-    name = text(name, "Karigar's name", 60)
-    phone = phone_id(phone)
+    """Add a karigar to this jeweller's list. The name, language and UPI ID are this jeweller's own record:
+    another shop that works with the same phone number neither sees nor changes them."""
+    name, phone, upi_vpa = text(name, "Karigar's name", 60), mobile(phone), vpa(upi_vpa)
     known = conn.execute("SELECT id FROM karigar WHERE phone = ?", (phone,)).fetchone()
-    karigar_id = known["id"] if known else conn.execute(
-        "INSERT INTO karigar (name, phone, lang, upi_vpa) VALUES (?, ?, ?, ?)", (name, phone, lang, vpa(upi_vpa))).lastrowid
+    karigar_id = known["id"] if known else conn.execute("INSERT INTO karigar (phone) VALUES (?)", (phone,)).lastrowid
     if conn.execute("SELECT 1 FROM relationship WHERE jeweller_id = ? AND karigar_id = ?",
                     (jeweller_id, karigar_id)).fetchone():
         raise Refused("This phone number is already on your karigar list")
-    return conn.execute("INSERT INTO relationship (jeweller_id, karigar_id, party_type, cap_fine_mg) VALUES (?, ?, ?, ?)",
-                        (jeweller_id, karigar_id, party_type, cap_fine_mg)).lastrowid
+    return conn.execute(
+        """INSERT INTO relationship (jeweller_id, karigar_id, name, lang, upi_vpa, party_type, cap_fine_mg)
+           VALUES (?, ?, ?, ?, ?, ?, ?)""", (jeweller_id, karigar_id, name, lang, upi_vpa, party_type, cap_fine_mg)).lastrowid
 
 
 def relationship(conn, jeweller_id: int, rel_id: int) -> sqlite3.Row:
-    row = conn.execute("""SELECT r.*, k.name, k.phone, k.lang, k.upi_vpa
+    row = conn.execute("""SELECT r.*, k.phone, k.opted_out_at
                           FROM relationship r JOIN karigar k ON k.id = r.karigar_id
                           WHERE r.id = ? AND r.jeweller_id = ?""", (rel_id, jeweller_id)).fetchone()
     if not row:
@@ -108,20 +136,25 @@ def relationship(conn, jeweller_id: int, rel_id: int) -> sqlite3.Row:
 
 
 def relationships(conn, jeweller_id: int) -> list[dict]:
-    rows = conn.execute("""SELECT r.*, k.name, k.phone, k.lang FROM relationship r JOIN karigar k ON k.id = r.karigar_id
-                           WHERE r.jeweller_id = ? ORDER BY k.name""", (jeweller_id,)).fetchall()
+    rows = conn.execute("""SELECT r.*, k.phone FROM relationship r JOIN karigar k ON k.id = r.karigar_id
+                           WHERE r.jeweller_id = ? ORDER BY r.name""", (jeweller_id,)).fetchall()
     return [dict(r, held=exposure(conn, r["id"])) for r in rows]
 
 
 def update_karigar(conn, jeweller_id: int, rel_id: int, cap_fine_mg: int | None, gstin_value: str | None = None,
-                   address: str | None = None, state_code: str | None = None) -> None:
-    """This jeweller's settings for a karigar: the gold limit, and the details his job-work challans need."""
-    relationship(conn, jeweller_id, rel_id)
+                   address: str | None = None, state_code: str | None = None, *, name: str | None = None,
+                   lang: str | None = None, upi_vpa: str | None = None) -> None:
+    """This jeweller's record of a karigar: name, language, UPI ID, gold limit, and challan details."""
+    rel = relationship(conn, jeweller_id, rel_id)
     if state_code and state_code not in gst.STATES:
         raise Refused("Pick a state from the list")
-    conn.execute("UPDATE relationship SET cap_fine_mg = ?, gstin = ?, address = ?, state_code = ? WHERE id = ?",
-                 (cap_fine_mg, gst.gstin(gstin_value), text(address, "Address", 300, required=False),
-                  state_code or None, rel_id))
+    if lang is not None and lang not in db.LANGS:
+        raise Refused("Pick a language from the list")
+    conn.execute("""UPDATE relationship SET name = ?, lang = ?, upi_vpa = ?, cap_fine_mg = ?, gstin = ?, address = ?,
+                    state_code = ? WHERE id = ?""",
+                 (text(name, "Karigar's name", 60) if name is not None else rel["name"], lang or rel["lang"],
+                  vpa(upi_vpa) if upi_vpa is not None else rel["upi_vpa"], cap_fine_mg, gst.gstin(gstin_value),
+                  text(address, "Address", 300, required=False), state_code or None, rel_id))
 
 
 def update_profile(conn, jeweller_id: int, upi_vpa: str | None, gstin_value: str | None, address: str | None) -> None:
@@ -135,12 +168,12 @@ def exposure(conn, rel_id: int) -> int:
     Gold given and not yet back on unsettled jobs, plus what settled jobs left owed in gold.
     """
     out = conn.execute("""SELECT COALESCE(SUM(CASE e.kind WHEN 'issue' THEN e.fine_mg ELSE -e.fine_mg END), 0)
-                          FROM entry_live e JOIN job j ON j.id = e.job_id
+                          FROM entry_live e JOIN job_now j ON j.id = e.job_id
                           WHERE j.relationship_id = ? AND NOT EXISTS
                             (SELECT 1 FROM settlement_live s WHERE s.job_id = j.id AND s.ack = 'confirm')""",
                        (rel_id,)).fetchone()[0]
     carried = conn.execute("""SELECT COALESCE(SUM(s.shortfall_mg - s.earned_mg), 0)
-                              FROM settlement_live s JOIN job j ON j.id = s.job_id
+                              FROM settlement_live s JOIN job_now j ON j.id = s.job_id
                               WHERE j.relationship_id = ? AND s.ack = 'confirm' AND s.bhav_paise_per_g IS NULL""",
                            (rel_id,)).fetchone()[0]
     return out + carried
@@ -161,7 +194,7 @@ def create_job(conn, jeweller_id: int, rel_id: int, title: str, work_type: str, 
 
 
 def _job(conn, jeweller_id: int, job_id: int) -> sqlite3.Row:
-    row = conn.execute("""SELECT j.*, r.cap_fine_mg FROM job j JOIN relationship r ON r.id = j.relationship_id
+    row = conn.execute("""SELECT j.*, r.cap_fine_mg FROM job_now j JOIN relationship r ON r.id = j.relationship_id
                           WHERE j.id = ? AND r.jeweller_id = ?""", (job_id, jeweller_id)).fetchone()
     if not row:
         raise Refused("Job not found")
@@ -213,9 +246,9 @@ def add_entry(conn, jeweller_id: int, job_id: int, kind: str, gross_mg: int, sto
 # --- cancelling, settling, paying ----------------------------------------------------------------
 
 _TO_JOB = {  # how each confirmable row reaches its job
-    "entry": "JOIN job j ON j.id = x.job_id",
-    "settlement": "JOIN job j ON j.id = x.job_id",
-    "payment": "JOIN settlement s ON s.id = x.settlement_id JOIN job j ON j.id = s.job_id",
+    "entry": "JOIN job_now j ON j.id = x.job_id",
+    "settlement": "JOIN job_now j ON j.id = x.job_id",
+    "payment": "JOIN settlement s ON s.id = x.settlement_id JOIN job_now j ON j.id = s.job_id",
 }
 
 
@@ -306,10 +339,11 @@ def void_payment(conn, jeweller_id: int, payment_id: int, reason: str) -> int:
 # --- the karigar's side --------------------------------------------------------------------------
 
 def ack(conn, karigar_id: int, subject: str, subject_id: int, action: str, note: str | None = None,
-        jeweller_id: int | None = None) -> None:
+        jeweller_id: int | None = None, via: str = "whatsapp") -> None:
     """The karigar's one answer to a line, a settlement or a payment.
 
-    jeweller_id narrows it to one jeweller's rows: the simulator passes it, WhatsApp will not.
+    jeweller_id narrows it to one jeweller's rows: the simulator passes it, WhatsApp does not.
+    via="sim" is only allowed for demo numbers, so no shop can answer for a real karigar.
     """
     row = _owned(conn, subject, subject_id, jeweller_id, karigar_id) if subject in _TO_JOB else None
     if not row:
@@ -318,11 +352,13 @@ def ack(conn, karigar_id: int, subject: str, subject_id: int, action: str, note:
         return  # a second tap, or WhatsApp delivering the same message twice
     if row["ack"]:
         raise Refused("This has already been answered. Ask the jeweller to cancel it and write it again.")
-    conn.execute("INSERT INTO ack (subject, subject_id, action, note, at) VALUES (?, ?, ?, ?, ?)",
-                 (subject, subject_id, action, text(note, "Note", 200, required=False), now()))
+    if via == "sim" and not is_demo(conn.execute("SELECT phone FROM karigar WHERE id = ?", (karigar_id,)).fetchone()[0]):
+        raise Refused("Only demo karigars can be answered on the simulated phone. A real karigar answers on WhatsApp.")
+    conn.execute("INSERT INTO ack (subject, subject_id, action, note, via, at) VALUES (?, ?, ?, ?, ?, ?)",
+                 (subject, subject_id, action, text(note, "Note", 200, required=False), via, now()))
 
 
-_WHO = ", jw.name AS jeweller, k.lang, k.phone AS karigar_phone, r.karigar_id, r.jeweller_id"
+_WHO = ", jw.name AS jeweller, r.lang, r.name AS karigar_name, k.phone AS karigar_phone, r.karigar_id, r.jeweller_id"
 _FEED = {
     "entry": f"""SELECT x.*, j.title, j.wastage_bp, j.basis, j.labour_basis, j.labour_paise, j.due_date {_WHO}
                  FROM entry_all x """,
@@ -344,12 +380,12 @@ def feed_row(conn, subject: str, subject_id: int) -> sqlite3.Row:
 
 def feed(conn, karigar_id: int, jeweller_id: int | None = None) -> list[dict]:
     """The karigar's conversation, oldest first: what each jeweller wrote and what he answered."""
-    lang = conn.execute("SELECT lang FROM karigar WHERE id = ?", (karigar_id,)).fetchone()["lang"]
     items = []
     for subject in _FEED:
         for row in _feed_rows(conn, subject, "r.karigar_id = ? AND (? IS NULL OR r.jeweller_id = ?)",
                               (karigar_id, jeweller_id, jeweller_id)):
-            items.append(dict(at=row["created_at"], who="jeweller", subject=subject, id=row["id"],
+            lang = row["lang"]  # each jeweller writes to him in the language that jeweller chose
+            items.append(dict(at=row["created_at"], who="jeweller", subject=subject, id=row["id"], lang=lang,
                               text=getattr(messages, subject)(lang, row),
                               open=not row["void_at"] and not row["ack"],
                               voided=messages.voided(lang, row["void_reason"]) if row["void_at"] else None))
@@ -363,7 +399,7 @@ def balances(conn, karigar_id: int, jeweller_id: int | None = None) -> list[dict
     rows = conn.execute("""SELECT r.id, jw.name AS jeweller FROM relationship r JOIN jeweller jw ON jw.id = r.jeweller_id
                            WHERE r.karigar_id = ? AND (? IS NULL OR r.jeweller_id = ?) ORDER BY r.id""",
                         (karigar_id, jeweller_id, jeweller_id)).fetchall()
-    due = """SELECT COALESCE(SUM(s.net_paise), 0) FROM settlement_live s JOIN job j ON j.id = s.job_id
+    due = """SELECT COALESCE(SUM(s.net_paise), 0) FROM settlement_live s JOIN job_now j ON j.id = s.job_id
              WHERE j.relationship_id = ? AND s.ack = 'confirm' AND NOT EXISTS
                (SELECT 1 FROM payment_live p WHERE p.settlement_id = s.id AND p.ack = 'confirm')"""
     return [dict(jeweller=r["jeweller"], gold_mg=exposure(conn, r["id"]),
@@ -411,6 +447,29 @@ def notify_void(conn, subject: str, subject_id: int) -> None:
           subject=subject, subject_id=subject_id)
 
 
+def lang_for(conn, karigar_id: int, jeweller_id: int | None = None) -> str:
+    """The language to write to a karigar in: this jeweller's choice, or the most recent jeweller's."""
+    row = conn.execute("""SELECT lang FROM relationship WHERE karigar_id = ? AND (? IS NULL OR jeweller_id = ?)
+                          ORDER BY id DESC LIMIT 1""", (karigar_id, jeweller_id, jeweller_id)).fetchone()
+    return row["lang"] if row else "en"
+
+
+def change_due_date(conn, jeweller_id: int, job_id: int, due_date: date, reason: str) -> None:
+    """A new due date agreed with the karigar. Recorded, not edited, and the karigar is told."""
+    job = _job(conn, jeweller_id, job_id)
+    if status(conn, job_id) != "open":
+        raise Refused("This job has a settlement, so its due date no longer matters")
+    if due_date.isoformat() == job["due_date"]:
+        raise Refused("That is already the due date")
+    reason = text(reason, "Reason (the karigar sees it)", 200)
+    conn.execute("INSERT INTO due_change (job_id, due_date, reason, created_at) VALUES (?, ?, ?, ?)",
+                 (job_id, due_date.isoformat(), reason, now()))
+    rel = conn.execute("""SELECT r.*, k.phone, jw.name AS jeweller FROM relationship r JOIN karigar k ON k.id = r.karigar_id
+                          JOIN jeweller jw ON jw.id = r.jeweller_id WHERE r.id = ?""", (job["relationship_id"],)).fetchone()
+    queue(conn, phone=rel["phone"], karigar_id=rel["karigar_id"], jeweller_id=jeweller_id, kind="ledger",
+          body=messages.due_changed(rel["lang"], dict(job, jeweller=rel["jeweller"]), due_date.isoformat(), reason))
+
+
 def last_heard(conn, karigar_id: int) -> datetime | None:
     """When the karigar last answered anything or sent any message."""
     acks = " UNION ALL ".join(
@@ -430,7 +489,7 @@ def silent_since(conn, karigar_id: int, day: str) -> bool:
 
 def karigar_job(conn, karigar_id: int, job_id: int, jeweller_id: int | None = None) -> dict | None:
     """One of the karigar's own orders, for answering 'where is order 12?'."""
-    j = conn.execute("""SELECT j.*, jw.name AS jeweller FROM job j JOIN relationship r ON r.id = j.relationship_id
+    j = conn.execute("""SELECT j.*, jw.name AS jeweller FROM job_now j JOIN relationship r ON r.id = j.relationship_id
                         JOIN jeweller jw ON jw.id = r.jeweller_id
                         WHERE j.id = ? AND r.karigar_id = ? AND (? IS NULL OR r.jeweller_id = ?)""",
                      (job_id, karigar_id, jeweller_id, jeweller_id)).fetchone()
@@ -455,11 +514,11 @@ def dashboard(conn, jeweller_id: int, on: date) -> dict:
     jobs = []
     # shortcut: one status() query per job; fold into the SQL if a shop ever has hundreds of open jobs.
     for j in conn.execute(
-            """SELECT j.*, k.name AS karigar, r.karigar_id,
+            """SELECT j.*, r.name AS karigar, r.karigar_id,
                       SUM(CASE e.kind WHEN 'issue' THEN e.fine_mg ELSE -e.fine_mg END) AS out_mg,
                       SUM(e.ack IS NULL) AS unanswered, COALESCE(SUM(e.ack = 'dispute'), 0) AS disputed,
                       MIN(CASE WHEN e.kind = 'issue' THEN e.created_at END) AS first_issue
-               FROM job j JOIN relationship r ON r.id = j.relationship_id JOIN karigar k ON k.id = r.karigar_id
+               FROM job_now j JOIN relationship r ON r.id = j.relationship_id JOIN karigar k ON k.id = r.karigar_id
                JOIN entry_live e ON e.job_id = j.id
                WHERE r.jeweller_id = ? GROUP BY j.id ORDER BY j.due_date, j.id""", (jeweller_id,)).fetchall():
         st = status(conn, j["id"])
@@ -482,7 +541,7 @@ def dashboard(conn, jeweller_id: int, on: date) -> dict:
 def karigar_view(conn, jeweller_id: int, rel_id: int) -> dict:
     rel = relationship(conn, jeweller_id, rel_id)
     jobs = [dict(j, status=status(conn, j["id"])) for j in
-            conn.execute("SELECT * FROM job WHERE relationship_id = ? ORDER BY id DESC", (rel_id,)).fetchall()]
+            conn.execute("SELECT * FROM job_now WHERE relationship_id = ? ORDER BY id DESC", (rel_id,)).fetchall()]
     return dict(rel=rel, held=exposure(conn, rel_id), jobs=jobs, last=jobs[0] if jobs else None)
 
 
@@ -521,30 +580,49 @@ def job_view(conn, jeweller_id: int, job_id: int) -> dict:
 def challan(conn, jeweller_id: int, entry_id: int) -> dict:
     """Everything a delivery challan for one lot of gold given needs."""
     e = conn.execute("""SELECT e.*, j.title, j.work_type, j.due_date, j.relationship_id FROM entry_all e
-                        JOIN job j ON j.id = e.job_id JOIN relationship r ON r.id = j.relationship_id
+                        JOIN job_now j ON j.id = e.job_id JOIN relationship r ON r.id = j.relationship_id
                         WHERE e.id = ? AND r.jeweller_id = ? AND e.kind = 'issue'""", (entry_id, jeweller_id)).fetchone()
     if not e:
         raise Refused("Challans are for gold given. Line not found.")
     rel = relationship(conn, jeweller_id, e["relationship_id"])
     me = conn.execute("SELECT * FROM jeweller WHERE id = ?", (jeweller_id,)).fetchone()
     mine, theirs = gst.state_of(me["gstin"], None), gst.state_of(rel["gstin"], rel["state_code"])
-    return dict(entry=e, rel=rel, shop=me, hsn=gst.hsn(e["work_type"]), number=gst.challan_no(entry_id),
+    return dict(entry=e, rel=rel, shop=me, hsn=gst.hsn(e["work_type"]), number=challan_numbers(conn, jeweller_id)[entry_id],
                 inter_state=bool(mine and theirs and mine != theirs), state=gst.STATES.get(theirs or "", ""),
                 return_by=(datetime.fromisoformat(e["created_at"]).astimezone(IST).date()
                            + timedelta(days=JOB_WORK_DAYS)).isoformat())
 
 
+def challan_numbers(conn, jeweller_id: int) -> dict[int, str]:
+    """Each lot of gold given gets the next number in this shop's series for the financial year (April to March),
+    SS/2026-27/0001 onwards. Cancelled lots keep their number, so no number is ever used twice."""
+    numbers, counts = {}, {}
+    for e in conn.execute("""SELECT e.id, e.created_at FROM entry e JOIN job j ON j.id = e.job_id
+                             JOIN relationship r ON r.id = j.relationship_id
+                             WHERE r.jeweller_id = ? AND e.kind = 'issue' ORDER BY e.id""", (jeweller_id,)):
+        day = datetime.fromisoformat(e["created_at"]).astimezone(IST).date()
+        start = day.year if day.month >= 4 else day.year - 1
+        fy = f"{start}-{(start + 1) % 100:02d}"
+        counts[fy] = counts.get(fy, 0) + 1
+        numbers[e["id"]] = f"SS/{fy}/{counts[fy]:04d}"
+    return numbers
+
+
 def job_work_rows(conn, jeweller_id: int, start: date, end: date) -> list[dict]:
     """Gold sent and received back between two dates (India time), not counting cancelled lines."""
+    numbers = challan_numbers(conn, jeweller_id)
     rows = conn.execute(
-        """SELECT e.*, j.title, j.work_type, k.name AS karigar, r.gstin AS k_gstin, r.state_code,
-                  (SELECT GROUP_CONCAT('SS/' || i.id, '; ') FROM entry_live i WHERE i.job_id = j.id AND i.kind = 'issue')
-                    AS issue_challans
-           FROM entry_live e JOIN job j ON j.id = e.job_id JOIN relationship r ON r.id = j.relationship_id
-           JOIN karigar k ON k.id = r.karigar_id WHERE r.jeweller_id = ? ORDER BY e.id""", (jeweller_id,)).fetchall()
+        """SELECT e.*, j.title, j.work_type, r.name AS karigar, r.gstin AS k_gstin, r.state_code
+           FROM entry_live e JOIN job_now j ON j.id = e.job_id JOIN relationship r ON r.id = j.relationship_id
+           WHERE r.jeweller_id = ? ORDER BY e.id""", (jeweller_id,)).fetchall()
+    issued: dict[int, list[str]] = {}
+    for r in rows:
+        if r["kind"] == "issue":
+            issued.setdefault(r["job_id"], []).append(numbers[r["id"]])
     picked = []
     for r in rows:
         day = datetime.fromisoformat(r["created_at"]).astimezone(IST).date()
         if start <= day <= end:
-            picked.append(dict(r, date=day.strftime("%d-%m-%Y")))
+            picked.append(dict(r, date=day.strftime("%d-%m-%Y"), challan=numbers.get(r["id"], ""),
+                               issue_challans="; ".join(issued.get(r["job_id"], []))))
     return picked

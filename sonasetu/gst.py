@@ -50,10 +50,6 @@ def hsn(work_type: str) -> tuple[str, str]:
     return "7108", "Gold, unwrought or semi-manufactured, sent for making jewellery"
 
 
-def challan_no(entry_id: int) -> str:
-    return f"SS/{entry_id}"
-
-
 def value_paise(fine_mg: int, rate_paise_per_g: int | None) -> int | None:
     return None if rate_paise_per_g is None else (fine_mg * rate_paise_per_g + 500) // 1000
 
@@ -70,7 +66,7 @@ def ca_csv(rows: list[dict], rate_paise_per_g: int | None) -> str:
         code, description = hsn(r["work_type"])
         value = value_paise(r["fine_mg"], rate_paise_per_g) if sent else None
         w.writerow(["Sent to job worker" if sent else ("Received back" if r["kind"] == "receipt" else "Scrap received back"),
-                    challan_no(r["id"]) if sent else "", r["date"], r["karigar"], r["k_gstin"] or "",
+                    r["challan"] if sent else "", r["date"], r["karigar"], r["k_gstin"] or "",
                     STATES.get(state_of(r["k_gstin"], r["state_code"]) or "", ""),
                     "" if sent else r["issue_challans"], description if sent else f"Returned from: {description}",
                     code, "GMS", g(r["gross_mg"]), g(r["stone_mg"]), f"{r['touch_bp'] / 100:.2f}", g(r["fine_mg"]),

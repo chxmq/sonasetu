@@ -14,8 +14,13 @@
   </p>
   {% if rel.cap_fine_mg and held > 0 %}<progress value="{{ held }}" max="{{ rel.cap_fine_mg }}"></progress>{% endif %}
   <details>
-    <summary>Gold limit and challan details</summary>
+    <summary>His details, gold limit and challan details</summary>
     <form method="post" action="/karigars/{{ rel.id }}">
+      <div class="grid">
+        <label>Name <input name="name" value="{{ rel.name }}" maxlength="60" required></label>
+        <label>Messages in {{ select("lang", LANG, rel.lang) }}</label>
+        <label>His UPI ID <input name="upi_vpa" value="{{ rel.upi_vpa or '' }}" placeholder="name@bank"></label>
+      </div>
       <label>Most fine gold he may hold (g)
         <input name="cap" inputmode="decimal" placeholder="no limit" value="{{ rel.cap_fine_mg|g if rel.cap_fine_mg }}">
       </label>
