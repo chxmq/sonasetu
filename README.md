@@ -36,7 +36,8 @@ added with `python -m sonasetu.admin add-shop`.
   date, lines he has not answered, disputes, a due date after the customer's occasion, and gold out for close
   to a year (the GST job-work limit).
 - **Settlement:** labour per gram, per piece or fixed; gold owed either turned into cash at an agreed rate or
-  kept owed in gold. A UPI link and QR for the payment, which the other side then confirms.
+  kept owed in gold. Paid in one go or in parts, in cash or UPI, and gold kept owed is cleared by handing over
+  gold; the other side confirms each payment. A UPI link and QR for whatever cash is still owed.
 - **Job-work paperwork for the CA:** a printable delivery challan (in triplicate) for each lot given, and a CSV
   of everything sent and received back for a date range.
 
@@ -55,8 +56,11 @@ added with `python -m sonasetu.admin add-shop`.
   once a day, to open the chat.
 - Nothing is lost on a crash or restart: incoming messages are stored before WhatsApp is told "ok", and a
   background sweep every minute retries anything not yet handled or not yet sent (temporary failures only).
-- A database backup every day (14 kept). Voice notes are deleted after 90 days, and messages from unknown
-  numbers after 30.
+- A database backup every day (14 kept). A newer version of SonaSetu upgrades an older database on start,
+  after taking a copy. Voice notes are deleted after 90 days, and messages from unknown numbers after 30.
+- On request, `python -m sonasetu.admin export-karigar` prints everything held about a karigar, and
+  `forget-karigar` erases his messages and voice notes (his confirmed gold and money records stay, as GST
+  record-keeping requires).
 - Security headers, a strict content security policy, a 6 MB request limit, login lockout per phone and
   address, constant-time login, and logout that ends the shop's sessions on every device.
 

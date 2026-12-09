@@ -315,13 +315,13 @@ def new_job(rel_id: int, conn: Conn, me: Me,
 
 def _upi(view: dict, me: sqlite3.Row) -> dict | None:
     """A UPI link and QR for whoever owes the money. It goes bank to bank; this app never holds it."""
-    s = view["settlement"]
-    if view["status"] != "to_pay":
+    s, left = view["settlement"], view["left"]
+    if view["status"] != "to_pay" or left["cash"] <= 0:
         return None
-    payee_vpa, payee = (view["rel"]["upi_vpa"], view["rel"]["name"]) if s["net_paise"] > 0 else (me["upi_vpa"], me["name"])
+    payee_vpa, payee = (me["upi_vpa"], me["name"]) if left["karigar_pays"] else (view["rel"]["upi_vpa"], view["rel"]["name"])
     if not payee_vpa:
         return None
-    amount = abs(s["net_paise"])
+    amount = left["cash"]
     link = "upi://pay?" + urlencode(
         {"pa": payee_vpa, "pn": payee, "am": f"{amount // 100}.{amount % 100:02d}", "cu": "INR",
          "tn": f"SonaSetu order {view['job']['id']}", "tr": f"SS{s['id']}"}, quote_via=quote)
@@ -372,9 +372,13 @@ def void_settlement(settlement_id: int, conn: Conn, me: Me, reason: Annotated[st
 
 
 @app.post("/settlements/{settlement_id}/payment")
-def record_payment(settlement_id: int, conn: Conn, me: Me, mode: Annotated[str, Form()], ref: Annotated[str, Form()] = ""):
+def record_payment(settlement_id: int, conn: Conn, me: Me, mode: Annotated[str, Form()], ref: Annotated[str, Form()] = "",
+                   amount: Annotated[str, Form()] = ""):
+    parsed = None
+    if amount.strip():
+        parsed = parse_g(amount, "Gold") if mode == "gold" else parse_rupees(amount, "Amount", lo=1)
     with db.write(conn):
-        job_id = service.record_payment(conn, me["id"], settlement_id, mode, ref)
+        job_id = service.record_payment(conn, me["id"], settlement_id, mode, ref, parsed)
     return to(f"/jobs/{job_id}")
 
 

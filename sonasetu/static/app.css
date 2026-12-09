@@ -172,3 +172,7 @@ form.grid > button { align-self: end; margin-bottom: var(--pico-spacing); }
 
 /* A note written under a button starts on its own line */
 button + small, [role=button] + small { display: block; margin-top: .5rem; }
+
+.payments { padding-left: 1.1rem; }
+.payments li { margin-bottom: .75rem; }
+.payments li.void { color: var(--pico-muted-color); }

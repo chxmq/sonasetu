@@ -176,7 +176,11 @@ def exposure(conn, rel_id: int) -> int:
                               FROM settlement_live s JOIN job_now j ON j.id = s.job_id
                               WHERE j.relationship_id = ? AND s.ack = 'confirm' AND s.bhav_paise_per_g IS NULL""",
                            (rel_id,)).fetchone()[0]
-    return out + carried
+    handed_over = conn.execute(  # gold handed over since, in the direction that clears what was owed
+        """SELECT COALESCE(SUM(CASE WHEN s.shortfall_mg >= s.earned_mg THEN p.amount ELSE -p.amount END), 0)
+           FROM payment_live p JOIN settlement_live s ON s.id = p.settlement_id JOIN job_now j ON j.id = s.job_id
+           WHERE j.relationship_id = ? AND p.mode = 'gold' AND p.ack = 'confirm'""", (rel_id,)).fetchone()[0]
+    return out + carried - handed_over
 
 
 # --- jobs and their lines ------------------------------------------------------------------------
@@ -201,18 +205,35 @@ def _job(conn, jeweller_id: int, job_id: int) -> sqlite3.Row:
     return row
 
 
+def owed(conn, s) -> dict:
+    """What an accepted settlement still needs: cash in paise and fine gold in mg, after confirmed payments.
+
+    Gold is owed only when the settlement kept it as gold (no rate). Payments can come in parts.
+    """
+    paid = dict(conn.execute("""SELECT CASE mode WHEN 'gold' THEN 'gold' ELSE 'cash' END, SUM(amount) FROM payment_live
+                                WHERE settlement_id = ? AND ack = 'confirm' GROUP BY 1""", (s["id"],)).fetchall())
+    gold_due = abs(s["shortfall_mg"] - s["earned_mg"]) if s["bhav_paise_per_g"] is None else 0
+    return dict(cash=abs(s["net_paise"]) - paid.get("cash", 0), gold=gold_due - paid.get("gold", 0),
+                cash_paid=paid.get("cash", 0), gold_paid=paid.get("gold", 0),
+                karigar_pays=s["net_paise"] < 0, karigar_gives_gold=s["shortfall_mg"] > s["earned_mg"])
+
+
 def status(conn, job_id: int) -> str:
-    s = conn.execute("SELECT id, ack, net_paise FROM settlement_live WHERE job_id = ?", (job_id,)).fetchone()
+    s = conn.execute("SELECT * FROM settlement_live WHERE job_id = ?", (job_id,)).fetchone()
     if not s:
         return "open"
     if s["ack"] != "confirm":
         return "settlement_disputed" if s["ack"] else "settlement_sent"
-    if s["net_paise"] == 0:
+    left = owed(conn, s)
+    if left["cash"] <= 0 and left["gold"] <= 0:
         return "done"
-    p = conn.execute("SELECT ack FROM payment_live WHERE settlement_id = ?", (s["id"],)).fetchone()
-    if not p:
-        return "to_pay"
-    return {None: "payment_sent", "dispute": "payment_disputed", "confirm": "done"}[p["ack"]]
+    last = conn.execute("SELECT ack FROM payment_live WHERE settlement_id = ? ORDER BY id DESC LIMIT 1",
+                        (s["id"],)).fetchone()
+    if last and last["ack"] is None:
+        return "payment_sent"
+    if last and last["ack"] == "dispute":
+        return "payment_disputed"
+    return "to_pay"
 
 
 def summary(conn, job: sqlite3.Row) -> ledger.Summary:
@@ -310,18 +331,30 @@ def void_settlement(conn, jeweller_id: int, settlement_id: int, reason: str) -> 
     return s["of_job"]
 
 
-def record_payment(conn, jeweller_id: int, settlement_id: int, mode: str, ref: str | None) -> int:
-    """The jeweller records that the settlement's money moved. Returns the job id."""
+def record_payment(conn, jeweller_id: int, settlement_id: int, mode: str, ref: str | None,
+                   amount: int | None = None) -> int:
+    """The jeweller records cash (paise) or fine gold (mg, mode 'gold') changing hands against an accepted settlement.
+    Leaving out the amount records everything still owed. The karigar confirms it. Returns the job id."""
     s = _owned(conn, "settlement", settlement_id, jeweller_id=jeweller_id)
     if not s or s["ack"] != "confirm":
         raise Refused("The karigar has not accepted this settlement yet")
-    if s["net_paise"] == 0:
-        raise Refused("No cash is due on this settlement")
-    if conn.execute("SELECT 1 FROM payment_live WHERE settlement_id = ?", (settlement_id,)).fetchone():
-        raise Refused("A payment is already recorded for this settlement")
+    if mode not in db.PAY_MODES:
+        raise Refused("Pick how it was paid")
+    last = conn.execute("SELECT ack FROM payment_live WHERE settlement_id = ? ORDER BY id DESC LIMIT 1",
+                        (settlement_id,)).fetchone()
+    if last and last["ack"] is None:
+        raise Refused("He has not answered the last payment yet")
+    if last and last["ack"] == "dispute":
+        raise Refused("He says the last payment is wrong. Cancel it first, then record what really happened.")
+    left = owed(conn, s)["gold" if mode == "gold" else "cash"]
+    if left <= 0:
+        raise Refused("No gold is owed on this settlement" if mode == "gold" else "No cash is due on this settlement")
+    amount = left if amount is None else amount
+    if not 0 < amount <= left:
+        raise Refused(f"At most {ledger.g(left) + ' g' if mode == 'gold' else '₹' + ledger.rupees(left)} is still owed")
     ref = text(ref, "UPI reference number (UTR)", 40, required=mode == "upi")
-    payment_id = conn.execute("INSERT INTO payment (settlement_id, mode, ref, created_at) VALUES (?, ?, ?, ?)",
-                              (settlement_id, mode, ref, now())).lastrowid
+    payment_id = conn.execute("INSERT INTO payment (settlement_id, mode, amount, ref, created_at) VALUES (?, ?, ?, ?, ?)",
+                              (settlement_id, mode, amount, ref, now())).lastrowid
     notify(conn, "payment", payment_id)
     return s["of_job"]
 
@@ -363,7 +396,7 @@ _FEED = {
     "entry": f"""SELECT x.*, j.title, j.wastage_bp, j.basis, j.labour_basis, j.labour_paise, j.due_date {_WHO}
                  FROM entry_all x """,
     "settlement": f"SELECT x.*, j.title {_WHO} FROM settlement_all x ",
-    "payment": f"SELECT x.*, s.net_paise, s.job_id {_WHO} FROM payment_all x ",
+    "payment": f"SELECT x.*, s.net_paise, s.shortfall_mg, s.earned_mg, s.job_id {_WHO} FROM payment_all x ",
 }
 
 
@@ -399,11 +432,14 @@ def balances(conn, karigar_id: int, jeweller_id: int | None = None) -> list[dict
     rows = conn.execute("""SELECT r.id, jw.name AS jeweller FROM relationship r JOIN jeweller jw ON jw.id = r.jeweller_id
                            WHERE r.karigar_id = ? AND (? IS NULL OR r.jeweller_id = ?) ORDER BY r.id""",
                         (karigar_id, jeweller_id, jeweller_id)).fetchall()
-    due = """SELECT COALESCE(SUM(s.net_paise), 0) FROM settlement_live s JOIN job_now j ON j.id = s.job_id
-             WHERE j.relationship_id = ? AND s.ack = 'confirm' AND NOT EXISTS
-               (SELECT 1 FROM payment_live p WHERE p.settlement_id = s.id AND p.ack = 'confirm')"""
+    settled = """SELECT COALESCE(SUM(s.net_paise), 0) FROM settlement_live s JOIN job_now j ON j.id = s.job_id
+                 WHERE j.relationship_id = ? AND s.ack = 'confirm'"""
+    paid = """SELECT COALESCE(SUM(CASE WHEN s.net_paise >= 0 THEN p.amount ELSE -p.amount END), 0)
+              FROM payment_live p JOIN settlement_live s ON s.id = p.settlement_id JOIN job_now j ON j.id = s.job_id
+              WHERE j.relationship_id = ? AND s.ack = 'confirm' AND p.mode != 'gold' AND p.ack = 'confirm'"""
     return [dict(jeweller=r["jeweller"], gold_mg=exposure(conn, r["id"]),
-                 due_paise=conn.execute(due, (r["id"],)).fetchone()[0]) for r in rows]
+                 due_paise=conn.execute(settled, (r["id"],)).fetchone()[0] - conn.execute(paid, (r["id"],)).fetchone()[0])
+            for r in rows]
 
 
 # --- messages to the karigar -------------------------------------------------------------------
@@ -571,8 +607,9 @@ def job_view(conn, jeweller_id: int, job_id: int) -> dict:
         job=job, rel=relationship(conn, jeweller_id, job["relationship_id"]), status=status(conn, job_id),
         entries=conn.execute("SELECT * FROM entry_all WHERE job_id = ? ORDER BY id", (job_id,)).fetchall(),
         rec=summary(conn, job), settlement=settlement,
-        payment=conn.execute("SELECT * FROM payment_live WHERE settlement_id = ?", (settlement["id"],)).fetchone()
-        if settlement else None)
+        payments=conn.execute("SELECT * FROM payment_all WHERE settlement_id = ? ORDER BY id",
+                              (settlement["id"],)).fetchall() if settlement else [],
+        left=owed(conn, settlement) if settlement and settlement["ack"] == "confirm" else None)
 
 
 # --- job-work paperwork --------------------------------------------------------------------------

@@ -15,10 +15,22 @@ BASES = ("issued", "finished")
 LABOUR_BASES = ("per_gram", "per_piece", "fixed")
 KINDS = ("issue", "receipt", "scrap")
 TOUCH_METHODS = ("declared", "touchstone", "karat_meter", "xrf", "hallmark", "refiner")
-PAY_MODES = ("upi", "cash")
+PAY_MODES = ("upi", "cash", "gold")  # gold: fine gold handed over to clear gold left owed by a settlement
 CONFIRMABLE = ("entry", "settlement", "payment")  # what the karigar confirms or disputes
 APPEND_ONLY = CONFIRMABLE + ("ack", "void", "job", "due_change")
-SCHEMA_VERSION = 3  # raise when the schema changes; an older database then refuses to start
+SCHEMA_VERSION = 4  # raise when the schema changes, and add the step to MIGRATIONS
+OLDEST_MIGRATABLE = 3
+
+
+def _payment_table(name: str) -> str:
+    return f"""CREATE TABLE IF NOT EXISTS {name} (
+  id INTEGER PRIMARY KEY,
+  settlement_id INTEGER NOT NULL REFERENCES settlement(id),
+  mode TEXT NOT NULL CHECK (mode IN {_in(PAY_MODES)}),
+  amount INTEGER NOT NULL CHECK (amount > 0),   -- paise; for mode 'gold', milligrams of fine gold
+  ref TEXT,
+  created_at TEXT NOT NULL
+);"""
 
 
 def _in(values: tuple) -> str:
@@ -103,13 +115,7 @@ CREATE TABLE IF NOT EXISTS settlement (         -- the job's account, frozen whe
   net_paise INTEGER NOT NULL,                   -- + jeweller pays karigar, - karigar pays jeweller
   created_at TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS payment (
-  id INTEGER PRIMARY KEY,
-  settlement_id INTEGER NOT NULL REFERENCES settlement(id),
-  mode TEXT NOT NULL CHECK (mode IN {_in(PAY_MODES)}),
-  ref TEXT,
-  created_at TEXT NOT NULL
-);
+{_payment_table("payment")}
 CREATE TABLE IF NOT EXISTS ack (                -- the karigar's one answer
   id INTEGER PRIMARY KEY,
   subject TEXT NOT NULL CHECK (subject IN {_in(CONFIRMABLE)}),
@@ -175,6 +181,22 @@ for _t in APPEND_ONLY:
                    f"BEGIN SELECT RAISE(ABORT, '{_t} rows are never changed or deleted'); END;\n")
 
 
+# Each step takes a database from the version before it to its own version. Steps run in one transaction each,
+# after a backup copy is taken, and SCHEMA then adds any views and triggers a step dropped.
+MIGRATIONS = {
+    4: f"""
+DROP VIEW IF EXISTS payment_live;
+DROP VIEW IF EXISTS payment_all;
+{_payment_table("payment_v4")}
+INSERT INTO payment_v4 (id, settlement_id, mode, amount, ref, created_at)
+  SELECT p.id, p.settlement_id, p.mode, ABS(s.net_paise), p.ref, p.created_at
+  FROM payment p JOIN settlement s ON s.id = p.settlement_id;
+DROP TABLE payment;
+ALTER TABLE payment_v4 RENAME TO payment;
+""",
+}
+
+
 class StaleDatabase(RuntimeError):
     pass
 
@@ -212,15 +234,29 @@ def write(conn: sqlite3.Connection):
 
 
 def init() -> None:
-    # shortcut: no migrations. Bump SCHEMA_VERSION on a change; an old database then refuses to start, and real
-    # data has to be carried over by hand (back it up first: python -m sonasetu.admin backup).
+    """Create the schema, or bring an older database up to date, backing it up first."""
     conn = connect()
     try:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         has_tables = conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'jeweller'").fetchone()
-        if has_tables and version != SCHEMA_VERSION:
-            raise StaleDatabase(f"The database is from an older version of SonaSetu (schema {version}, need "
-                                f"{SCHEMA_VERSION}). Back it up, then delete it and run: uv run python -m sonasetu.seed")
+        if has_tables and not OLDEST_MIGRATABLE <= version <= SCHEMA_VERSION:
+            raise StaleDatabase(f"This database is schema {version}; this version of SonaSetu reads {OLDEST_MIGRATABLE} "
+                                f"to {SCHEMA_VERSION}. Keep the file, and run the matching version of SonaSetu.")
+        if has_tables and version < SCHEMA_VERSION:
+            backups = path().parent / "backups"
+            backups.mkdir(parents=True, exist_ok=True)
+            dest = sqlite3.connect(backups / f"before-schema-{SCHEMA_VERSION}-{os.getpid()}.db")
+            try:
+                conn.backup(dest)
+            finally:
+                dest.close()
+            for step in range(version + 1, SCHEMA_VERSION + 1):
+                try:
+                    conn.executescript(f"BEGIN IMMEDIATE;\n{MIGRATIONS[step]}\nPRAGMA user_version = {step};\nCOMMIT;")
+                except BaseException:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                    raise
         # WAL does not work on network file shares such as Azure App Service's /home; set SQLITE_JOURNAL=DELETE there.
         journal = os.environ.get("SQLITE_JOURNAL", "WAL").upper()
         if journal not in ("WAL", "DELETE"):

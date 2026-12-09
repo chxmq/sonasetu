@@ -37,6 +37,10 @@ _T = {
         you_paid="{jeweller} says ₹{amount} was received from you by {mode}{ref} for order #{job}. Is this correct?",
         mode=dict(upi="UPI", cash="cash"),
         ref=" (reference {ref})",
+        gold_from_you="{jeweller} says {gold} g fine gold was received from you for order #{job}, against the gold owed. "
+                      "Is this correct?",
+        gold_to_you="{jeweller} says {gold} g fine gold was given to you for order #{job}, against the gold owed. "
+                    "Did you receive it?",
         confirm="Correct",
         dispute="Wrong",
         voided="Cancelled by the jeweller: {reason}",
@@ -104,6 +108,10 @@ _T = {
         you_paid="{jeweller} के अनुसार ऑर्डर #{job} के ₹{amount} आपसे {mode} से मिल गए हैं{ref}। क्या यह सही है?",
         mode=dict(upi="UPI", cash="नकद"),
         ref=" (रेफ़रेंस {ref})",
+        gold_from_you="{jeweller} के अनुसार ऑर्डर #{job} के बकाया सोने में से आपसे {gold} ग्राम शुद्ध सोना मिल गया है। "
+                      "क्या यह सही है?",
+        gold_to_you="{jeweller} के अनुसार ऑर्डर #{job} के बकाया सोने में से आपको {gold} ग्राम शुद्ध सोना दे दिया गया है। "
+                    "क्या आपको मिल गया?",
         confirm="सही है",
         dispute="गलत है",
         voided="रद्द किया गया: {reason}",
@@ -189,10 +197,13 @@ def settlement(lang: str, s) -> str:
 
 
 def payment(lang: str, p) -> str:
-    """p: a payment row with its settlement's net_paise and job_id and the jeweller's name."""
+    """p: a payment row with its settlement's net_paise, shortfall_mg, earned_mg and job_id, and the jeweller's name."""
     t = _T[lang]
+    if p["mode"] == "gold":
+        return t["gold_from_you" if p["shortfall_mg"] > p["earned_mg"] else "gold_to_you"].format(
+            jeweller=p["jeweller"], gold=g(p["amount"]), job=p["job_id"])
     return t["paid_you" if p["net_paise"] > 0 else "you_paid"].format(
-        jeweller=p["jeweller"], amount=rupees(abs(p["net_paise"])), mode=t["mode"][p["mode"]],
+        jeweller=p["jeweller"], amount=rupees(p["amount"]), mode=t["mode"][p["mode"]],
         ref=t["ref"].format(ref=p["ref"]) if p["ref"] else "", job=p["job_id"])
 
 

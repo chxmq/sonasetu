@@ -83,9 +83,13 @@ on that file share, which is why `SQLITE_JOURNAL=DELETE` is set. Keep one instan
 python -m sonasetu.admin add-shop "Lakshmi Jewellers" 9845012345   # asks for the password
 python -m sonasetu.admin set-password 9845012345                   # also logs out every session
 python -m sonasetu.admin backup /home/data/manual-copy.db
+python -m sonasetu.admin export-karigar 9876543210 > karigar.json   # a karigar asks what is held about him
+python -m sonasetu.admin forget-karigar 9876543210                 # he asks for his messages to be erased
 ```
 
-**Backups.** The server copies the database once a day to `/home/data/backups/` and keeps the last 14.
+**Backups and upgrades.** The server copies the database once a day to `/home/data/backups/` and keeps the
+last 14. When a new version changes the database structure, it upgrades the database on start, after saving a
+copy as `backups/before-schema-N-*.db`.
 Download them now and then with the portal's file browser (Kudu) or `az webapp ssh`.
 
 ## 5. The reminder schedule

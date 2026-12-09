@@ -41,7 +41,17 @@ def test_settlement_messages(lang, owed, bhav, net):
 
 @pytest.mark.parametrize("lang,net,mode,ref", list(itertools.product(("hi", "en"), (-5_00, 5_00), ("upi", "cash"), (None, "R" * 40))))
 def test_payment_messages(lang, net, mode, ref):
-    assert_clean(messages.payment(lang, dict(jeweller=LONG, net_paise=net, mode=mode, ref=ref, job_id=99999)), "5.00")
+    row = dict(jeweller=LONG, net_paise=net, mode=mode, ref=ref, job_id=99999, amount=5_00, shortfall_mg=0, earned_mg=0)
+    assert_clean(messages.payment(lang, row), "5.00")
+
+
+@pytest.mark.parametrize("lang,karigar_owes", list(itertools.product(("hi", "en"), (True, False))))
+def test_gold_payment_messages(lang, karigar_owes):
+    row = dict(jeweller=LONG, net_paise=0, mode="gold", ref=None, job_id=99999, amount=425,
+               shortfall_mg=425 if karigar_owes else 0, earned_mg=0 if karigar_owes else 425)
+    text = messages.payment(lang, row)
+    assert_clean(text, "0.425")
+    assert (("received from you" in text or "आपसे" in text) if karigar_owes else ("given to you" in text or "आपको" in text))
 
 
 @pytest.mark.parametrize("lang,days", list(itertools.product(("hi", "en"), (1, 0, -1, -400))))
