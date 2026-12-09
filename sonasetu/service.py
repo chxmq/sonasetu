@@ -1,14 +1,17 @@
 """Everything that can be done to the ledger.
 
 The jeweller's side takes a jeweller_id and checks that the row is his. The karigar's side (ack, feed,
-balances) takes a karigar_id; the simulator calls it now and the WhatsApp webhook will call it later.
+balances) takes a karigar_id; the WhatsApp webhook and the simulator both reach it through channel.py.
+Every line, settlement and payment the jeweller writes also queues a message to the karigar, in the same
+transaction, so a refused write never sends anything.
 """
 import hashlib
 import hmac
+import json
 import re
 import secrets
 import sqlite3
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from . import ledger, messages
@@ -24,6 +27,16 @@ def now() -> str:
 
 def today() -> date:
     return datetime.now(IST).date()
+
+
+def text(value: str | None, what: str, max_len: int, required: bool = True) -> str | None:
+    """Trim free text from a form and keep it short enough for a WhatsApp message."""
+    value = (value or "").strip()
+    if required and not value:
+        raise Refused(f"{what}: required")
+    if len(value) > max_len:
+        raise Refused(f"{what}: at most {max_len} characters")
+    return value or None
 
 
 def phone_id(text: str) -> str:
@@ -54,7 +67,8 @@ def _hash(password: str, salt: bytes) -> str:
 def add_jeweller(conn: sqlite3.Connection, name: str, phone: str, password: str, upi_vpa: str | None = None) -> int:
     salt = secrets.token_bytes(16)
     return conn.execute("INSERT INTO jeweller (name, phone, pass_hash, upi_vpa) VALUES (?, ?, ?, ?)",
-                        (name, phone_id(phone), f"{salt.hex()}:{_hash(password, salt)}", vpa(upi_vpa))).lastrowid
+                        (text(name, "Shop name", 60), phone_id(phone), f"{salt.hex()}:{_hash(password, salt)}",
+                         vpa(upi_vpa))).lastrowid
 
 
 def login(conn: sqlite3.Connection, phone: str, password: str) -> int | None:
@@ -72,9 +86,7 @@ def login(conn: sqlite3.Connection, phone: str, password: str) -> int | None:
 
 def add_karigar(conn, jeweller_id: int, name: str, phone: str, lang: str, party_type: str,
                 cap_fine_mg: int | None = None, upi_vpa: str | None = None) -> int:
-    name = name.strip()
-    if not name:
-        raise Refused("Enter the karigar's name")
+    name = text(name, "Karigar's name", 60)
     phone = phone_id(phone)
     known = conn.execute("SELECT id FROM karigar WHERE phone = ?", (phone,)).fetchone()
     karigar_id = known["id"] if known else conn.execute(
@@ -129,9 +141,7 @@ def create_job(conn, jeweller_id: int, rel_id: int, title: str, work_type: str, 
                wastage_bp: int, basis: str, labour_basis: str, labour_paise: int, due_date: date,
                occasion_date: date | None = None) -> int:
     relationship(conn, jeweller_id, rel_id)
-    title = title.strip()
-    if not title:
-        raise Refused("Give the job a name, such as 'Bridal necklace set'")
+    title = text(title, "Job name", 60)
     return conn.execute(
         """INSERT INTO job (relationship_id, title, work_type, target_touch_bp, wastage_bp, basis, labour_basis,
                             labour_paise, due_date, occasion_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
@@ -180,10 +190,13 @@ def add_entry(conn, jeweller_id: int, job_id: int, kind: str, gross_mg: int, sto
         if held + fine > cap:
             raise Refused(f"Not given: he holds {ledger.g(held)} g fine gold now, and this lot of {ledger.g(fine)} g "
                           f"would take him above your limit of {ledger.g(cap)} g.")
-    return conn.execute(
+    entry_id = conn.execute(
         """INSERT INTO entry (job_id, kind, gross_mg, stone_mg, touch_bp, touch_method, fine_mg, pieces, note, created_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        (job_id, kind, gross_mg, stone_mg, touch_bp, touch_method, fine, pieces, (note or "").strip() or None, now())).lastrowid
+        (job_id, kind, gross_mg, stone_mg, touch_bp, touch_method, fine, pieces,
+         text(note, "Note", 200, required=False), now())).lastrowid
+    notify(conn, "entry", entry_id)
+    return entry_id
 
 
 # --- cancelling, settling, paying ----------------------------------------------------------------
@@ -205,10 +218,9 @@ def _owned(conn, subject: str, subject_id: int, jeweller_id: int | None = None, 
 
 
 def _void(conn, subject: str, subject_id: int, reason: str) -> None:
-    reason = (reason or "").strip()
-    if not reason:
-        raise Refused("Give a reason. The karigar will see it.")
+    reason = text(reason, "Reason (the karigar sees it)", 200)
     conn.execute("INSERT INTO void (subject, subject_id, reason, at) VALUES (?, ?, ?, ?)", (subject, subject_id, reason, now()))
+    notify_void(conn, subject, subject_id)
 
 
 def void_entry(conn, jeweller_id: int, entry_id: int, reason: str) -> int:
@@ -235,11 +247,13 @@ def propose_settlement(conn, jeweller_id: int, job_id: int, bhav_paise_per_g: in
         raise Refused(f"The karigar has not confirmed {lines['unconfirmed']} of the lines yet")
     s = summary(conn, job)
     labour = ledger.labour(job["labour_basis"], job["labour_paise"], lines["net_mg"], lines["pieces"])
-    return conn.execute(
+    settlement_id = conn.execute(
         """INSERT INTO settlement (job_id, issued_mg, finished_mg, scrap_mg, allowance_mg, earned_mg, shortfall_mg,
                                    labour_paise, bhav_paise_per_g, net_paise, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (job_id, s.issued, s.finished, s.scrap, s.allowance, s.earned, s.shortfall, labour, bhav_paise_per_g,
          ledger.net_paise(s, labour, bhav_paise_per_g), now())).lastrowid
+    notify(conn, "settlement", settlement_id)
+    return settlement_id
 
 
 def void_settlement(conn, jeweller_id: int, settlement_id: int, reason: str) -> int:
@@ -261,11 +275,10 @@ def record_payment(conn, jeweller_id: int, settlement_id: int, mode: str, ref: s
         raise Refused("No cash is due on this settlement")
     if conn.execute("SELECT 1 FROM payment_live WHERE settlement_id = ?", (settlement_id,)).fetchone():
         raise Refused("A payment is already recorded for this settlement")
-    ref = (ref or "").strip() or None
-    if mode == "upi" and not ref:
-        raise Refused("Enter the UPI reference number (UTR) shown in the payment app")
-    conn.execute("INSERT INTO payment (settlement_id, mode, ref, created_at) VALUES (?, ?, ?, ?)",
-                 (settlement_id, mode, ref, now()))
+    ref = text(ref, "UPI reference number (UTR)", 40, required=mode == "upi")
+    payment_id = conn.execute("INSERT INTO payment (settlement_id, mode, ref, created_at) VALUES (?, ?, ?, ?)",
+                              (settlement_id, mode, ref, now())).lastrowid
+    notify(conn, "payment", payment_id)
     return s["of_job"]
 
 
@@ -295,27 +308,36 @@ def ack(conn, karigar_id: int, subject: str, subject_id: int, action: str, note:
     if row["ack"]:
         raise Refused("This has already been answered. Ask the jeweller to cancel it and write it again.")
     conn.execute("INSERT INTO ack (subject, subject_id, action, note, at) VALUES (?, ?, ?, ?, ?)",
-                 (subject, subject_id, action, (note or "").strip() or None, now()))
+                 (subject, subject_id, action, text(note, "Note", 200, required=False), now()))
 
 
+_WHO = ", jw.name AS jeweller, k.lang, k.phone AS karigar_phone, r.karigar_id, r.jeweller_id"
 _FEED = {
-    "entry": """SELECT x.*, j.title, j.wastage_bp, j.basis, j.labour_basis, j.labour_paise, j.due_date, jw.name AS jeweller
-                FROM entry_all x """,
-    "settlement": "SELECT x.*, j.title, jw.name AS jeweller FROM settlement_all x ",
-    "payment": "SELECT x.*, s.net_paise, s.job_id, jw.name AS jeweller FROM payment_all x ",
+    "entry": f"""SELECT x.*, j.title, j.wastage_bp, j.basis, j.labour_basis, j.labour_paise, j.due_date {_WHO}
+                 FROM entry_all x """,
+    "settlement": f"SELECT x.*, j.title {_WHO} FROM settlement_all x ",
+    "payment": f"SELECT x.*, s.net_paise, s.job_id {_WHO} FROM payment_all x ",
 }
+
+
+def _feed_rows(conn, subject: str, where: str, params: tuple) -> list[sqlite3.Row]:
+    return conn.execute(f"""{_FEED[subject]} {_TO_JOB[subject]} JOIN relationship r ON r.id = j.relationship_id
+                            JOIN jeweller jw ON jw.id = r.jeweller_id JOIN karigar k ON k.id = r.karigar_id
+                            WHERE {where} ORDER BY x.id""", params).fetchall()
+
+
+def feed_row(conn, subject: str, subject_id: int) -> sqlite3.Row:
+    """One line, settlement or payment with everything its message to the karigar needs, cancelled or not."""
+    return _feed_rows(conn, subject, "x.id = ?", (subject_id,))[0]
 
 
 def feed(conn, karigar_id: int, jeweller_id: int | None = None) -> list[dict]:
     """The karigar's conversation, oldest first: what each jeweller wrote and what he answered."""
     lang = conn.execute("SELECT lang FROM karigar WHERE id = ?", (karigar_id,)).fetchone()["lang"]
     items = []
-    for subject, select in _FEED.items():
-        for row in conn.execute(
-                f"""{select} {_TO_JOB[subject]} JOIN relationship r ON r.id = j.relationship_id
-                    JOIN jeweller jw ON jw.id = r.jeweller_id
-                    WHERE r.karigar_id = ? AND (? IS NULL OR r.jeweller_id = ?) ORDER BY x.id""",
-                (karigar_id, jeweller_id, jeweller_id)):
+    for subject in _FEED:
+        for row in _feed_rows(conn, subject, "r.karigar_id = ? AND (? IS NULL OR r.jeweller_id = ?)",
+                              (karigar_id, jeweller_id, jeweller_id)):
             items.append(dict(at=row["created_at"], who="jeweller", subject=subject, id=row["id"],
                               text=getattr(messages, subject)(lang, row),
                               open=not row["void_at"] and not row["ack"],
@@ -337,13 +359,92 @@ def balances(conn, karigar_id: int, jeweller_id: int | None = None) -> list[dict
                  due_paise=conn.execute(due, (r["id"],)).fetchone()[0]) for r in rows]
 
 
+# --- messages to the karigar -------------------------------------------------------------------
+
+def queue(conn, *, phone: str, kind: str, body: str | None, channel: str = "whatsapp", direction: str = "out",
+          karigar_id: int | None = None, jeweller_id: int | None = None, buttons: list | None = None,
+          subject: str | None = None, subject_id: int | None = None, media: str | None = None,
+          wamid: str | None = None, dedupe_key: str | None = None) -> int | None:
+    """Write a message row. Returns None if one with the same dedupe_key exists (a reminder already sent today)."""
+    if dedupe_key and conn.execute("SELECT 1 FROM message WHERE dedupe_key = ?", (dedupe_key,)).fetchone():
+        return None
+    status = "received" if direction == "in" else "pending" if channel == "whatsapp" else "shown"
+    return conn.execute(
+        """INSERT INTO message (phone, karigar_id, jeweller_id, channel, direction, kind, body, buttons, subject,
+                                subject_id, media, wamid, dedupe_key, status, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (phone, karigar_id, jeweller_id, channel, direction, kind, body, json.dumps(buttons) if buttons else None,
+         subject, subject_id, media, wamid, dedupe_key, status, now())).lastrowid
+
+
+def ack_buttons(lang: str, subject: str, subject_id: int) -> list[list[str]]:
+    b = messages.buttons(lang)
+    return [[f"ack:{subject}:{subject_id}:{action}", b[action]] for action in ("confirm", "dispute")]
+
+
+def notify(conn, subject: str, subject_id: int, prefix: str = "", dedupe_key: str | None = None) -> int | None:
+    """Send the karigar a line, settlement or payment, with buttons to answer it."""
+    row = feed_row(conn, subject, subject_id)
+    return queue(conn, phone=row["karigar_phone"], karigar_id=row["karigar_id"], jeweller_id=row["jeweller_id"],
+                 kind="ledger" if not prefix else "reminder", body=prefix + getattr(messages, subject)(row["lang"], row),
+                 buttons=ack_buttons(row["lang"], subject, subject_id), subject=subject, subject_id=subject_id,
+                 dedupe_key=dedupe_key)
+
+
+def notify_void(conn, subject: str, subject_id: int) -> None:
+    """Tell the karigar the jeweller cancelled something, and why."""
+    row = feed_row(conn, subject, subject_id)
+    original = getattr(messages, subject)(row["lang"], row).rsplit("\n", 1)[0]  # without "Is this correct?"
+    queue(conn, phone=row["karigar_phone"], karigar_id=row["karigar_id"], jeweller_id=row["jeweller_id"],
+          kind="ledger", body=messages.voided(row["lang"], row["void_reason"]) + "\n" + original,
+          subject=subject, subject_id=subject_id)
+
+
+def last_heard(conn, karigar_id: int) -> datetime | None:
+    """When the karigar last answered anything or sent any message."""
+    acks = " UNION ALL ".join(
+        f"""SELECT a.at FROM ack a JOIN {subject} x ON a.subject = '{subject}' AND a.subject_id = x.id {join}
+            JOIN relationship r ON r.id = j.relationship_id WHERE r.karigar_id = :k""" for subject, join in _TO_JOB.items())
+    at = conn.execute(f"""SELECT MAX(at) FROM ({acks} UNION ALL
+                          SELECT created_at FROM message WHERE karigar_id = :k AND direction = 'in')""",
+                      {"k": karigar_id}).fetchone()[0]
+    return datetime.fromisoformat(at) if at else None
+
+
+def silent_since(conn, karigar_id: int, day: str) -> bool:
+    """True if nothing has been heard from the karigar on or after this date (India time)."""
+    heard = last_heard(conn, karigar_id)
+    return heard is None or heard.astimezone(IST).date() < date.fromisoformat(day)
+
+
+def karigar_job(conn, karigar_id: int, job_id: int, jeweller_id: int | None = None) -> dict | None:
+    """One of the karigar's own orders, for answering 'where is order 12?'."""
+    j = conn.execute("""SELECT j.*, jw.name AS jeweller FROM job j JOIN relationship r ON r.id = j.relationship_id
+                        JOIN jeweller jw ON jw.id = r.jeweller_id
+                        WHERE j.id = ? AND r.karigar_id = ? AND (? IS NULL OR r.jeweller_id = ?)""",
+                     (job_id, karigar_id, jeweller_id, jeweller_id)).fetchone()
+    if not j:
+        return None
+    return dict(job_id=j["id"], title=j["title"], jeweller=j["jeweller"], due_date=j["due_date"],
+                status=status(conn, j["id"]), out_mg=summary(conn, j).out)
+
+
+def sim_messages(conn, karigar_id: int, jeweller_id: int) -> list[dict]:
+    """What the karigar's phone shows besides ledger rows: questions, answers, reminders and dispute reasons."""
+    return [dict(at=m["created_at"], who="karigar" if m["direction"] == "in" else "bot", text=m["body"] or "",
+                 audio=m["id"] if m["media"] and not m["media"].startswith("wa:") else None)
+            for m in conn.execute("""SELECT * FROM message WHERE karigar_id = ? AND jeweller_id = ?
+                                     AND kind NOT IN ('ledger', 'escalation', 'button') ORDER BY id""",
+                                  (karigar_id, jeweller_id))]
+
+
 # --- what the jeweller's pages show --------------------------------------------------------------
 
 def dashboard(conn, jeweller_id: int, on: date) -> dict:
     jobs = []
     # shortcut: one status() query per job; fold into the SQL if a shop ever has hundreds of open jobs.
     for j in conn.execute(
-            """SELECT j.*, k.name AS karigar,
+            """SELECT j.*, k.name AS karigar, r.karigar_id,
                       SUM(CASE e.kind WHEN 'issue' THEN e.fine_mg ELSE -e.fine_mg END) AS out_mg,
                       SUM(e.ack IS NULL) AS unanswered, COALESCE(SUM(e.ack = 'dispute'), 0) AS disputed,
                       MIN(CASE WHEN e.kind = 'issue' THEN e.created_at END) AS first_issue
@@ -360,6 +461,7 @@ def dashboard(conn, jeweller_id: int, on: date) -> dict:
             overdue=st == "open" and days_to_due < 0,
             near_job_work_limit=st == "open" and j["out_mg"] > 0 and days_out >= JOB_WORK_DAYS - 30,
             due_after_occasion=bool(j["occasion_date"]) and j["due_date"] > j["occasion_date"])
+        facts["silent"] = facts["overdue"] and silent_since(conn, j["karigar_id"], j["due_date"])
         facts["attention"] = (facts["overdue"] or facts["near_job_work_limit"] or facts["due_after_occasion"]
                               or j["disputed"] > 0 or st.endswith("_disputed"))
         jobs.append(facts)
@@ -373,10 +475,29 @@ def karigar_view(conn, jeweller_id: int, rel_id: int) -> dict:
     return dict(rel=rel, held=exposure(conn, rel_id), jobs=jobs, last=jobs[0] if jobs else None)
 
 
+def _talk(conn, job_id: int) -> tuple[dict, dict]:
+    """Per 'subject:id' on this job: the WhatsApp delivery of its message, and what the karigar said about it."""
+    delivery, reasons = {}, {}
+    for m in conn.execute(
+            """SELECT * FROM message WHERE (subject = 'entry' AND subject_id IN (SELECT id FROM entry WHERE job_id = :j))
+                  OR (subject = 'settlement' AND subject_id IN (SELECT id FROM settlement WHERE job_id = :j))
+                  OR (subject = 'payment' AND subject_id IN
+                      (SELECT p.id FROM payment p JOIN settlement s ON s.id = p.settlement_id WHERE s.job_id = :j))
+               ORDER BY id""", {"j": job_id}):
+        key = f"{m['subject']}:{m['subject_id']}"
+        if m["kind"] == "ledger" and m["channel"] == "whatsapp":
+            delivery[key] = m  # the latest one wins: a cancellation notice replaces the original
+        elif m["kind"] == "reason":
+            reasons.setdefault(key, []).append(m)
+    return delivery, reasons
+
+
 def job_view(conn, jeweller_id: int, job_id: int) -> dict:
     job = _job(conn, jeweller_id, job_id)
     settlement = conn.execute("SELECT * FROM settlement_live WHERE job_id = ?", (job_id,)).fetchone()
+    delivery, reasons = _talk(conn, job_id)
     return dict(
+        delivery=delivery, reasons=reasons,
         job=job, rel=relationship(conn, jeweller_id, job["relationship_id"]), status=status(conn, job_id),
         entries=conn.execute("SELECT * FROM entry_all WHERE job_id = ? ORDER BY id", (job_id,)).fetchall(),
         rec=summary(conn, job), settlement=settlement,

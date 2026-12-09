@@ -3,6 +3,9 @@
 {% block main %}
 <section>
   <h2>Needs attention</h2>
+  <form method="post" action="/reminders" class="inline-end">
+    <button class="outline small">Run the reminder check now</button>
+  </form>
   {% set flagged = jobs|selectattr("attention")|list %}
   {% if flagged %}
   <ul class="attention">
@@ -10,6 +13,7 @@
     <li>
       <a href="/jobs/{{ j.id }}">#{{ j.id }} {{ j.title }}</a>, {{ j.karigar }}:
       {% if j.overdue %}{{ -j.days_to_due }} day{{ "s" if j.days_to_due < -1 }} past the due date with {{ j.out_mg|g }} g fine gold not returned{% if j.unanswered %}, and no answer to {{ j.unanswered }} line{{ "s" if j.unanswered > 1 }}{% endif %}.{% endif %}
+      {% if j.silent %}<strong class="bad">Nothing heard from him since the due date.</strong>{% endif %}
       {% if j.disputed %}The karigar says {{ j.disputed }} line{{ "s are" if j.disputed > 1 else " is" }} wrong.{% endif %}
       {% if j.status == "settlement_disputed" %}The karigar does not accept the settlement.{% endif %}
       {% if j.status == "payment_disputed" %}The karigar says the payment is wrong.{% endif %}

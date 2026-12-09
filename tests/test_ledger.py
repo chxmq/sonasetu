@@ -81,3 +81,53 @@ def test_formatting():
     assert (ledger.g(24_360), ledger.g(-425), ledger.g(5)) == ("24.360", "-0.425", "0.005")
     assert ledger.pct(9_160) == "91.60"
     assert (ledger.rupees(4_337_500), ledger.rupees(-50)) == ("43,375.00", "-0.50")
+
+
+# --- invariants over many random cases -------------------------------------------------------------
+import random
+
+
+def test_summary_invariants_hold_for_random_jobs():
+    rng = random.Random(2026)
+    for _ in range(10_000):
+        issued = rng.randint(0, 10**7)
+        finished = rng.randint(0, issued + 50_000)  # more back than given is possible with bad entries
+        scrap = rng.randint(0, 50_000)
+        s = summarize(issued, finished, scrap, rng.randint(0, 10_000), rng.choice(("issued", "finished")))
+        assert s.out == issued - finished - scrap
+        assert s.earned >= 0 and s.shortfall >= 0 and (s.earned == 0 or s.shortfall == 0)
+        assert s.earned - s.shortfall == s.allowance - s.out
+
+
+def test_more_touch_never_means_less_gold():
+    rng = random.Random(7)
+    for _ in range(10_000):
+        gross = rng.randint(1, 10**7)
+        stone = rng.randint(0, gross - 1)
+        touch = rng.randint(1, 9_999)
+        assert fine_mg(gross, stone, touch) <= fine_mg(gross, stone, touch + 1) <= gross - stone
+
+
+def test_weights_and_money_survive_formatting_and_parsing():
+    rng = random.Random(11)
+    for _ in range(10_000):
+        mg, bp, paise = rng.randint(1, 10**8), rng.randint(1, 10_000), rng.randint(0, 10**10)
+        assert ledger.parse_g(ledger.g(mg)) == mg
+        assert ledger.parse_pct(ledger.pct(bp), "Touch") == bp
+        assert ledger.parse_rupees(ledger.rupees(paise).replace(",", ""), "Labour") == paise
+
+
+def test_rounding_is_symmetric():
+    rng = random.Random(3)
+    for _ in range(10_000):
+        n, d = rng.randint(-10**9, 10**9), rng.randint(1, 10**6)
+        assert ledger._div(-n, d) == -ledger._div(n, d)
+        assert abs(ledger._div(n, d) * d - n) * 2 <= d
+
+
+def test_cash_conversion_has_the_sign_of_the_gold_owed():
+    rng = random.Random(5)
+    for _ in range(5_000):
+        s = summarize(rng.randint(0, 10**6), rng.randint(0, 10**6), rng.randint(0, 10**4), rng.randint(0, 3_000), "issued")
+        net = ledger.net_paise(s, 0, rng.randint(1, 10**7))
+        assert (net > 0 and s.earned) or (net < 0 and s.shortfall) or net == 0

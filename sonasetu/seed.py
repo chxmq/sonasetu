@@ -24,6 +24,7 @@ def main() -> None:
     shop = service.add_jeweller(conn, "Demo Jewellers", PHONE, PASSWORD, "demojewellers@upi")
     ravi = service.add_karigar(conn, shop, "Ravi (demo)", "5550000002", "hi", "karigar", 150_000, "ravi.demo@upi")
     workshop = service.add_karigar(conn, shop, "Subhash Workshop (demo)", "5550000003", "en", "workshop", None, "subhash.demo@upi")
+    mohan = service.add_karigar(conn, shop, "Mohan (demo)", "5550000004", "hi", "karigar", 100_000, "mohan.demo@upi")
 
     def karigar_of(rel):
         return conn.execute("SELECT karigar_id FROM relationship WHERE id = ?", (rel,)).fetchone()[0]
@@ -52,6 +53,14 @@ def main() -> None:
     line(workshop, bangles, "issue", 80_000, 9990, "declared")
     line(workshop, bangles, "receipt", 84_300, 9100, "xrf", pieces=6)
     line(workshop, bangles, "scrap", 1_250, 9160, "declared")
+
+    # 4. Overdue, and the karigar has never answered anything: the dashboard says nothing has been heard from him.
+    earrings = service.create_job(conn, shop, mohan, "Jhumka earrings", "antique", 9160, 400, "issued", "per_gram",
+                                  60_000, today - timedelta(days=2), today + timedelta(days=3))
+    line(mohan, earrings, "issue", 30_000, 9990, "declared", answer=None)
+
+    # The demo phone numbers belong to nobody: never send these.
+    conn.execute("UPDATE message SET status = 'not_sent', error = 'Demo data' WHERE status = 'pending'")
     conn.execute("COMMIT")
     print(f"Demo shop ready. Log in with phone {PHONE} and the password in DEMO_PASSWORD "
           f"(default: see PASSWORD in sonasetu/seed.py).")

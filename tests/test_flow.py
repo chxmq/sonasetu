@@ -11,15 +11,6 @@ from sonasetu.ledger import Refused
 TODAY = service.today()
 
 
-@pytest.fixture
-def conn(tmp_path, monkeypatch):
-    monkeypatch.setenv("SONASETU_DB", str(tmp_path / "test.db"))
-    db.init()
-    c = db.connect()
-    yield c
-    c.close()
-
-
 def shop(conn, cap_mg=120_000, **terms):
     """A jeweller, a karigar with a gold limit, and a job at 3% wastage on issued gold and Rs 450 a gram."""
     jeweller = service.add_jeweller(conn, "Test Shop", "5550000001", "pw", "shop@upi")
@@ -104,7 +95,7 @@ def test_a_disputed_line_is_cancelled_and_written_again(conn):
     service.ack(conn, karigar, "entry", wrong, "dispute")  # a repeated tap changes nothing
     with pytest.raises(Refused, match="already been answered"):
         service.ack(conn, karigar, "entry", wrong, "confirm")
-    with pytest.raises(Refused, match="reason"):
+    with pytest.raises(Refused, match="Reason"):
         service.void_entry(conn, jeweller, wrong, " ")
     service.void_entry(conn, jeweller, wrong, "Weighed the wrong bar")
     with pytest.raises(Refused, match="cancelled"):
@@ -162,12 +153,6 @@ def test_dashboard_flags_overdue_work_and_silence(conn):
 
 
 # --- through the web pages -----------------------------------------------------------------------
-
-@pytest.fixture
-def client(conn):
-    from sonasetu.app import app
-    return TestClient(app, follow_redirects=False)
-
 
 def test_pages_need_a_login(conn, client):
     shop(conn)

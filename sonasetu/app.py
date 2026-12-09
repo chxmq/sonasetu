@@ -1,4 +1,7 @@
-"""The web app: the jeweller's pages, and a stand-in for the karigar's phone until WhatsApp is connected."""
+"""The web app: the jeweller's pages, the WhatsApp webhook, and a stand-in for the karigar's phone."""
+import hmac
+import json
+import logging
 import os
 import secrets
 import sqlite3
@@ -9,16 +12,18 @@ from typing import Annotated
 from urllib.parse import quote, urlencode, urlsplit
 
 import segno
-from fastapi import Depends, FastAPI, Form, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import db, ledger, messages, service
+from . import assistant, channel, db, ledger, messages, seed, service, whatsapp
 from .ledger import Refused, parse_g, parse_pct, parse_rupees
+
+logging.basicConfig(level=logging.INFO)
 
 HERE = Path(__file__).parent
 PROD = os.environ.get("SONASETU_ENV") == "prod"
@@ -30,6 +35,8 @@ if PROD and not SECRET:
 @asynccontextmanager
 async def lifespan(_app):
     db.init()
+    if os.environ.get("SEED_DEMO"):
+        seed.main()  # loads the demo shop only into an empty database
     yield
 
 
@@ -63,7 +70,7 @@ class NotLoggedIn(Exception):
     pass
 
 
-def get_conn(request: Request):
+def get_conn(request: Request, background: BackgroundTasks):
     conn = db.connect()
     try:
         if request.method != "GET":
@@ -71,6 +78,7 @@ def get_conn(request: Request):
         yield conn
         if conn.in_transaction:
             conn.execute("COMMIT")
+            background.add_task(channel.flush)  # send what the write queued, only once it is committed
     except BaseException:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
@@ -84,7 +92,8 @@ Conn = Annotated[sqlite3.Connection, Depends(get_conn, scope="function")]
 
 
 def current(request: Request, conn: Conn) -> sqlite3.Row:
-    me = conn.execute("SELECT id, name, upi_vpa FROM jeweller WHERE id = ?", (request.session.get("jid"),)).fetchone()
+    me = conn.execute("SELECT id, name, phone, upi_vpa, gstin, address FROM jeweller WHERE id = ?",
+                      (request.session.get("jid"),)).fetchone()
     if not me:
         raise NotLoggedIn
     return me
@@ -260,7 +269,35 @@ def void_payment(payment_id: int, conn: Conn, me: Me, reason: Annotated[str, For
 
 
 # --- the karigar's phone, simulated --------------------------------------------------------------
-# It only ever shows and answers the logged-in jeweller's own rows for that karigar.
+# Taps, typed questions and voice notes go through channel.receive() and channel.process(), exactly like
+# WhatsApp, but scoped to the logged-in jeweller: his test phone never shows another shop's figures.
+# These routes open their own short transactions, so speech to text and the language model run outside them.
+
+def _sim_rel(request: Request, rel_id: int) -> tuple[int, sqlite3.Row]:
+    conn = db.connect()
+    try:
+        jid = request.session.get("jid")
+        if not jid or not conn.execute("SELECT 1 FROM jeweller WHERE id = ?", (jid,)).fetchone():
+            raise NotLoggedIn
+        return jid, service.relationship(conn, jid, rel_id)
+    finally:
+        conn.close()
+
+
+def _sim_receive(jid: int, rel: sqlite3.Row, **message) -> int:
+    conn = db.connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        message_id = channel.receive(conn, rel["phone"], channel="sim", scope=jid, **message)
+        conn.execute("COMMIT")
+        return message_id
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    finally:
+        conn.close()
+
 
 @app.get("/sim")
 def sim_home(request: Request, conn: Conn, me: Me):
@@ -271,14 +308,102 @@ def sim_home(request: Request, conn: Conn, me: Me):
 @app.get("/sim/{rel_id}")
 def sim(request: Request, rel_id: int, conn: Conn, me: Me):
     rel = service.relationship(conn, me["id"], rel_id)
+    feed = service.feed(conn, rel["karigar_id"], me["id"]) + service.sim_messages(conn, rel["karigar_id"], me["id"])
     return page(request, "sim.html", me, rels=service.relationships(conn, me["id"]), rel=rel,
-                feed=service.feed(conn, rel["karigar_id"], me["id"]), buttons=messages.buttons(rel["lang"]),
+                feed=sorted(feed, key=lambda m: m["at"]), buttons=messages.buttons(rel["lang"]),
+                assistant=" then ".join(name.capitalize() for name, _, ready in assistant.BACKENDS if ready()) or "keyword rules",
                 balance=[messages.balance(rel["lang"], **b) for b in service.balances(conn, rel["karigar_id"], me["id"])])
 
 
 @app.post("/sim/{rel_id}/ack")
-def sim_ack(rel_id: int, conn: Conn, me: Me, subject: Annotated[str, Form()], subject_id: Annotated[int, Form()],
-            action: Annotated[str, Form()], note: Annotated[str, Form()] = ""):
-    rel = service.relationship(conn, me["id"], rel_id)
-    service.ack(conn, rel["karigar_id"], subject, subject_id, action, note, jeweller_id=me["id"])
+def sim_ack(request: Request, rel_id: int, subject: Annotated[str, Form()], subject_id: Annotated[int, Form()],
+            action: Annotated[str, Form()]):
+    jid, rel = _sim_rel(request, rel_id)
+    channel.process([_sim_receive(jid, rel, kind="button", body=f"ack:{subject}:{subject_id}:{action}")])
     return to(f"/sim/{rel_id}")
+
+
+@app.post("/sim/{rel_id}/send")
+def sim_send(request: Request, rel_id: int, text: Annotated[str, Form()] = "",
+             audio: Annotated[UploadFile | None, File()] = None):
+    jid, rel = _sim_rel(request, rel_id)
+    if audio is not None and audio.filename:
+        name = channel.save_audio(audio.file.read(channel.MAX_AUDIO + 1), audio.content_type)
+        message_id = _sim_receive(jid, rel, kind="audio", media=name)
+    else:
+        message_id = _sim_receive(jid, rel, kind="text", body=service.text(text, "Message", 500))
+    channel.process([message_id])
+    return to(f"/sim/{rel_id}")
+
+
+@app.get("/media/{message_id}")
+def media(message_id: int, conn: Conn, me: Me):
+    """A karigar's voice note, only for the jeweller it concerns."""
+    m = conn.execute("SELECT media FROM message WHERE id = ? AND jeweller_id = ?", (message_id, me["id"])).fetchone()
+    if not m or not m["media"] or m["media"].startswith("wa:") or Path(m["media"]).name != m["media"]:
+        raise Refused("Voice note not found")
+    return FileResponse(channel.media_dir() / m["media"])
+
+
+# --- reminders, WhatsApp, health -----------------------------------------------------------------
+
+@app.post("/reminders")
+def run_reminders(request: Request, conn: Conn, me: Me):
+    counts = channel.scan(conn, service.today(), me["id"])
+    request.session["flash"] = (f"Reminder check done: {counts['reminders']} reminders and {counts['resent']} "
+                                f"unanswered messages sent to karigars, {counts['escalations']} alerts to you. "
+                                "Each goes out at most once a day.")
+    return to("/")
+
+
+@app.post("/tasks/deadline-scan")
+def deadline_scan(request: Request, conn: Conn):
+    """For the scheduler (GitHub Actions cron), with the X-Cron-Token header."""
+    token = os.environ.get("CRON_TOKEN")
+    if not token or not hmac.compare_digest(token, request.headers.get("x-cron-token", "")):
+        return JSONResponse({"error": "forbidden"}, 403)
+    return channel.scan(conn, service.today())
+
+
+@app.get("/webhook/whatsapp")
+def webhook_verify(request: Request):
+    """Meta calls this once, when the webhook is set up."""
+    q = request.query_params
+    token = os.environ.get("WHATSAPP_VERIFY_TOKEN")
+    if token and q.get("hub.mode") == "subscribe" and hmac.compare_digest(token, q.get("hub.verify_token", "")):
+        return PlainTextResponse(q.get("hub.challenge", ""))
+    return PlainTextResponse("forbidden", 403)
+
+
+@app.post("/webhook/whatsapp")
+async def webhook(request: Request, background: BackgroundTasks):
+    """Store what WhatsApp sent and reply 200 at once; the answers are worked out in the background."""
+    body = await request.body()
+    if not whatsapp.verify_signature(body, request.headers.get("x-hub-signature-256")):
+        return PlainTextResponse("bad signature", 403)
+    try:
+        inbound, statuses = whatsapp.parse(json.loads(body))
+    except ValueError:
+        return PlainTextResponse("ok")  # not JSON: nothing to do, and a retry would not help
+    conn = db.connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        ids = [i for m in inbound if (i := channel.receive(conn, m["phone"], channel="whatsapp", kind=m["kind"],
+                                                           body=m.get("body"), media=m.get("media"), wamid=m["wamid"]))]
+        channel.record_statuses(conn, statuses)
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    finally:
+        conn.close()
+    if ids:
+        background.add_task(channel.process, ids)
+    return PlainTextResponse("ok")
+
+
+@app.get("/health")
+def health(conn: Conn):
+    conn.execute("SELECT 1 FROM jeweller LIMIT 1")
+    return {"ok": True}

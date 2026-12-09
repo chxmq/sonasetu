@@ -16,6 +16,7 @@ TOUCH_METHODS = ("declared", "touchstone", "karat_meter", "xrf", "hallmark", "re
 PAY_MODES = ("upi", "cash")
 CONFIRMABLE = ("entry", "settlement", "payment")  # what the karigar confirms or disputes
 APPEND_ONLY = CONFIRMABLE + ("ack", "void", "job")
+SCHEMA_VERSION = 2  # raise when the schema changes; an older database then refuses to start
 
 
 def _in(values: tuple) -> str:
@@ -28,7 +29,9 @@ CREATE TABLE IF NOT EXISTS jeweller (
   name TEXT NOT NULL,
   phone TEXT NOT NULL UNIQUE,
   pass_hash TEXT NOT NULL,
-  upi_vpa TEXT
+  upi_vpa TEXT,
+  gstin TEXT,
+  address TEXT
 );
 CREATE TABLE IF NOT EXISTS karigar (            -- one per phone, shared by every jeweller he works for
   id INTEGER PRIMARY KEY,
@@ -43,6 +46,9 @@ CREATE TABLE IF NOT EXISTS relationship (       -- one jeweller's account with o
   karigar_id INTEGER NOT NULL REFERENCES karigar(id),
   party_type TEXT NOT NULL CHECK (party_type IN {_in(PARTY_TYPES)}),
   cap_fine_mg INTEGER CHECK (cap_fine_mg > 0),  -- most fine gold he may hold; NULL = no limit
+  gstin TEXT,                                   -- this jeweller's record of him, for job-work challans
+  address TEXT,
+  state_code TEXT,
   UNIQUE (jeweller_id, karigar_id)
 );
 CREATE TABLE IF NOT EXISTS job (                -- an order and its agreed terms
@@ -109,6 +115,28 @@ CREATE TABLE IF NOT EXISTS void (               -- the jeweller cancelling somet
   at TEXT NOT NULL,
   PRIMARY KEY (subject, subject_id)
 );
+CREATE TABLE IF NOT EXISTS message (            -- WhatsApp and simulator traffic; a log, not the ledger
+  id INTEGER PRIMARY KEY,
+  phone TEXT NOT NULL,                          -- the other end: a karigar, or a jeweller for escalations
+  karigar_id INTEGER REFERENCES karigar(id),
+  jeweller_id INTEGER REFERENCES jeweller(id),  -- the jeweller it concerns; NULL = all of the karigar's jewellers
+  channel TEXT NOT NULL CHECK (channel IN ('whatsapp', 'sim')),
+  direction TEXT NOT NULL CHECK (direction IN ('in', 'out')),
+  kind TEXT NOT NULL,                           -- ledger, reply, reminder, escalation, ask_reason, reason, ...
+  body TEXT,
+  buttons TEXT,                                 -- JSON [[id, title], ...]
+  subject TEXT,
+  subject_id INTEGER,
+  media TEXT,                                   -- file name of a voice note, under MEDIA_DIR
+  intent TEXT,                                  -- what the assistant understood: intent:order:backend
+  wamid TEXT UNIQUE,                            -- WhatsApp's message id; repeats are ignored
+  dedupe_key TEXT UNIQUE,                       -- one reminder per job per day
+  status TEXT NOT NULL,
+  error TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS message_karigar ON message (karigar_id, id);
+CREATE INDEX IF NOT EXISTS message_pending ON message (status) WHERE status = 'pending';
 """
 for _t in CONFIRMABLE:
     SCHEMA += f"""
@@ -125,6 +153,10 @@ for _t in APPEND_ONLY:
                    f"BEGIN SELECT RAISE(ABORT, '{_t} rows are never changed or deleted'); END;\n")
 
 
+class StaleDatabase(RuntimeError):
+    pass
+
+
 def connect() -> sqlite3.Connection:
     # shortcut: one SQLite file, enough for one small server; move to Postgres when the app needs a second instance.
     # isolation_level=None: transactions are opened and closed by the caller (see app.get_conn).
@@ -135,8 +167,20 @@ def connect() -> sqlite3.Connection:
 
 
 def init() -> None:
-    # shortcut: IF NOT EXISTS only creates. After changing the schema, delete the file and seed again.
+    # shortcut: no migrations. After a schema change, delete the database file and seed again.
     conn = connect()
-    conn.execute("PRAGMA journal_mode = WAL")
-    conn.executescript(SCHEMA)
-    conn.close()
+    try:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        has_tables = conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'jeweller'").fetchone()
+        if has_tables and version != SCHEMA_VERSION:
+            raise StaleDatabase(f"The database is from an older version of SonaSetu (schema {version}, need "
+                                f"{SCHEMA_VERSION}). Delete it and run: uv run python -m sonasetu.seed")
+        # WAL does not work on network file shares such as Azure App Service's /home; set SQLITE_JOURNAL=DELETE there.
+        journal = os.environ.get("SQLITE_JOURNAL", "WAL").upper()
+        if journal not in ("WAL", "DELETE"):
+            raise ValueError("SQLITE_JOURNAL must be WAL or DELETE")
+        conn.execute(f"PRAGMA journal_mode = {journal}")
+        conn.executescript(SCHEMA)
+        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+    finally:
+        conn.close()

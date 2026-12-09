@@ -44,6 +44,31 @@ _T = {
         owed_gold="{jeweller} owes you {gold} g fine gold",
         due_you="₹{due} is due to you",
         you_owe="you owe ₹{due}",
+        recorded=dict(confirm="Noted: correct. Thank you.",
+                      dispute="Noted: you say this is wrong. {jeweller} will see it."),
+        ask_reason="Noted: you say this is wrong. What is wrong? Send a voice note or a message, and {jeweller} will see it.",
+        reason_saved="Thank you. {jeweller} will see your message.",
+        not_open="There is nothing to answer here now. It may have been cancelled or already answered.",
+        due_when={0: "today", 1: "tomorrow"},
+        reminder_due="Reminder: order #{job}, {title} is due {when}, {date}. You have {gold} g fine gold for it.",
+        reminder_overdue="Order #{job}, {title} was due on {date}, {days} ago. You still have {gold} g fine gold for it. "
+                         "Please send {jeweller} an update.",
+        days=("{n} day", "{n} days"),
+        waiting="Waiting for your answer:",
+        order_status="Order #{job}, {title} ({jeweller}): {status}. Due {date}.",
+        order_gold=" You have {gold} g fine gold for it.",
+        status=dict(open="work in progress", settlement_sent="account sent, waiting for your answer",
+                    settlement_disputed="you did not accept the account", to_pay="account accepted, payment due",
+                    payment_sent="payment recorded, waiting for your answer",
+                    payment_disputed="you said the payment is wrong", done="complete"),
+        order_not_found="No order #{order} was found for you.",
+        nothing_pending="Nothing is waiting for your answer.",
+        tap_hint="To answer a message, tap Correct or Wrong under it.",
+        help="You can ask: How much gold do I have? What is waiting for me? Where is order 12? "
+             "To answer a message, tap Correct or Wrong under it.",
+        no_voice="Sorry, voice notes are not working right now. Please type your question, or tap a button.",
+        not_heard="Sorry, I could not hear that clearly. Please send it again, or type it.",
+        no_account="You have no account here yet.",
     ),
     "hi": dict(
         issue="{jeweller} ने ऑर्डर #{job}, {title} के लिए आपको सोना दिया।",
@@ -82,6 +107,31 @@ _T = {
         owed_gold="{jeweller} पर आपका {gold} ग्राम शुद्ध सोना बकाया है",
         due_you="आपको ₹{due} मिलने हैं",
         you_owe="आपको ₹{due} देने हैं",
+        recorded=dict(confirm="दर्ज किया: सही है। धन्यवाद।",
+                      dispute="दर्ज किया: आपके अनुसार यह गलत है। {jeweller} इसे देखेंगे।"),
+        ask_reason="दर्ज किया: आपके अनुसार यह गलत है। क्या गलत है? वॉइस नोट या मैसेज भेजें, {jeweller} इसे देखेंगे।",
+        reason_saved="धन्यवाद। {jeweller} आपका मैसेज देखेंगे।",
+        not_open="इसका जवाब अब नहीं दिया जा सकता। शायद यह रद्द हो गया है या इसका जवाब पहले दिया जा चुका है।",
+        due_when={0: "आज", 1: "कल"},
+        reminder_due="याद दिलाना: ऑर्डर #{job}, {title} {when} ({date}) देना है। इसके लिए आपके पास {gold} ग्राम शुद्ध सोना है।",
+        reminder_overdue="ऑर्डर #{job}, {title} {date} को देना था, {days} पहले। इसके लिए आपके पास अब भी {gold} ग्राम "
+                         "शुद्ध सोना है। कृपया {jeweller} को बताएं कि काम कहाँ तक पहुँचा।",
+        days=("{n} दिन", "{n} दिन"),
+        waiting="आपके जवाब का इंतज़ार है:",
+        order_status="ऑर्डर #{job}, {title} ({jeweller}): {status}। देने की तारीख {date}।",
+        order_gold=" इसके लिए आपके पास {gold} ग्राम शुद्ध सोना है।",
+        status=dict(open="काम चल रहा है", settlement_sent="हिसाब भेजा गया, आपके जवाब का इंतज़ार",
+                    settlement_disputed="आपने हिसाब मंज़ूर नहीं किया", to_pay="हिसाब मंज़ूर, भुगतान बाकी",
+                    payment_sent="भुगतान दर्ज, आपके जवाब का इंतज़ार", payment_disputed="आपने भुगतान को गलत बताया",
+                    done="पूरा हुआ"),
+        order_not_found="आपके नाम पर ऑर्डर #{order} नहीं मिला।",
+        nothing_pending="कुछ भी आपके जवाब के लिए बाकी नहीं है।",
+        tap_hint="किसी मैसेज का जवाब देने के लिए उसके नीचे 'सही है' या 'गलत है' दबाएँ।",
+        help="आप पूछ सकते हैं: मेरे पास कितना सोना है? मेरा क्या बाकी है? ऑर्डर 12 का क्या हुआ? "
+             "किसी मैसेज का जवाब देने के लिए उसके नीचे 'सही है' या 'गलत है' दबाएँ।",
+        no_voice="माफ़ कीजिए, अभी वॉइस नोट काम नहीं कर रहे। कृपया सवाल लिखकर भेजें या बटन दबाएँ।",
+        not_heard="माफ़ कीजिए, आवाज़ साफ़ नहीं सुनाई दी। दोबारा भेजें या लिखकर भेजें।",
+        no_account="अभी यहाँ आपका कोई खाता नहीं है।",
     ),
 }
 
@@ -156,3 +206,48 @@ def voided(lang: str, reason: str) -> str:
 
 def buttons(lang: str) -> dict:
     return {"confirm": _T[lang]["confirm"], "dispute": _T[lang]["dispute"]}
+
+
+def recorded(lang: str, action: str, jeweller: str) -> str:
+    return _T[lang]["recorded"][action].format(jeweller=jeweller)
+
+
+def ask_reason(lang: str, jeweller: str) -> str:
+    return _T[lang]["ask_reason"].format(jeweller=jeweller)
+
+
+def reason_saved(lang: str, jeweller: str) -> str:
+    return _T[lang]["reason_saved"].format(jeweller=jeweller)
+
+
+def text(lang: str, key: str) -> str:
+    """A fixed sentence: not_open, nothing_pending, tap_hint, help, no_voice, not_heard, no_account, waiting."""
+    return _T[lang][key]
+
+
+def reminder(lang: str, j, days_to_due: int, gold_mg: int) -> str:
+    """j: a job row with its jeweller's name. Due today or tomorrow, or overdue."""
+    t = _T[lang]
+    common = dict(job=j["id"], title=j["title"], date=dmy(j["due_date"]), gold=g(gold_mg), jeweller=j["jeweller"])
+    if days_to_due >= 0:
+        return t["reminder_due"].format(when=t["due_when"][days_to_due], **common)
+    n = -days_to_due
+    return t["reminder_overdue"].format(days=t["days"][n != 1].format(n=n), **common)
+
+
+def escalation(karigar: str, j, gold_mg: int) -> str:
+    """To the jeweller, in English like the rest of the jeweller's side."""
+    return (f"SonaSetu: {karigar} has not replied since order #{j['id']}, {j['title']} fell due on {dmy(j['due_date'])}. "
+            f"{g(gold_mg)} g fine gold is still with him.")
+
+
+def order_status(lang: str, j: dict) -> str:
+    """j: job_id, title, jeweller, status, due_date, out_mg."""
+    t = _T[lang]
+    line = t["order_status"].format(job=j["job_id"], title=j["title"], jeweller=j["jeweller"],
+                                    status=t["status"][j["status"]], date=dmy(j["due_date"]))
+    return line + (t["order_gold"].format(gold=g(j["out_mg"])) if j["status"] == "open" and j["out_mg"] > 0 else "")
+
+
+def order_not_found(lang: str, order: int) -> str:
+    return _T[lang]["order_not_found"].format(order=order)
