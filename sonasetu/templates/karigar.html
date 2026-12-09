@@ -41,11 +41,11 @@
   <h2>Jobs</h2>
   {% if jobs %}
   <div class="overflow-auto">
-    <table>
+    <table class="stack">
       <thead><tr><th>Job</th><th>Work</th><th>Due</th><th>Status</th></tr></thead>
       <tbody>
         {% for j in jobs %}
-        <tr><td><a href="/jobs/{{ j.id }}">#{{ j.id }} {{ j.title }}</a></td><td>{{ WORK[j.work_type] }}</td><td class="d">{{ j.due_date|dmy }}</td><td>{{ STATUS[j.status] }}</td></tr>
+        <tr><td class="lead"><a href="/jobs/{{ j.id }}">#{{ j.id }} {{ j.title }}</a></td><td data-label="Work">{{ WORK[j.work_type] }}</td><td class="d" data-label="Due">{{ j.due_date|dmy }}</td><td data-label="Status">{{ STATUS[j.status] }}</td></tr>
         {% endfor %}
       </tbody>
     </table>

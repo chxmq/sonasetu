@@ -2,10 +2,10 @@
 {% from "_forms.html" import select %}
 {% block main %}
 <section>
-  <h2>Needs attention</h2>
-  <form method="post" action="/reminders" class="inline-end">
-    <button class="outline small">Run the reminder check now</button>
-  </form>
+  <div class="section-head">
+    <h2>Needs attention</h2>
+    <form method="post" action="/reminders"><button class="outline small">Run the reminder check now</button></form>
+  </div>
   {% set flagged = jobs|selectattr("attention")|list %}
   {% if flagged %}
   <ul class="attention">
@@ -31,20 +31,20 @@
   <h2>Open jobs</h2>
   {% if jobs %}
   <div class="overflow-auto">
-    <table>
+    <table class="stack">
       <thead><tr><th>Job</th><th>Karigar</th><th>Due</th><th>Occasion</th><th class="n">Fine gold out (g)</th><th>Status</th></tr></thead>
       <tbody>
         {% for j in jobs %}
         <tr>
-          <td><a href="/jobs/{{ j.id }}">#{{ j.id }} {{ j.title }}</a></td>
-          <td>{{ j.karigar }}</td>
-          <td class="d">{{ j.due_date|dmy }}<br><small{% if j.overdue %} class="bad"{% endif %}>
+          <td class="lead"><a href="/jobs/{{ j.id }}">#{{ j.id }} {{ j.title }}</a></td>
+          <td data-label="Karigar">{{ j.karigar }}</td>
+          <td class="d" data-label="Due">{{ j.due_date|dmy }}<br><small{% if j.overdue %} class="bad"{% endif %}>
             {%- if j.days_to_due > 0 %}in {{ j.days_to_due }} day{{ "s" if j.days_to_due > 1 }}
             {%- elif j.days_to_due == 0 %}today
             {%- else %}{{ -j.days_to_due }} day{{ "s" if j.days_to_due < -1 }} ago{% endif %}</small></td>
-          <td class="d">{{ j.occasion_date|dmy if j.occasion_date }}</td>
-          <td class="n">{{ j.out_mg|g }}</td>
-          <td>{{ STATUS[j.status] }}{% if j.unanswered %}<br><small>{{ j.unanswered }} line{{ "s" if j.unanswered > 1 }} awaiting his answer</small>{% endif %}</td>
+          <td class="d" data-label="Occasion">{{ j.occasion_date|dmy if j.occasion_date }}</td>
+          <td class="n" data-label="Fine gold out (g)">{{ j.out_mg|g }}</td>
+          <td data-label="Status">{{ STATUS[j.status] }}{% if j.unanswered %}<br><small>{{ j.unanswered }} line{{ "s" if j.unanswered > 1 }} awaiting his answer</small>{% endif %}</td>
         </tr>
         {% endfor %}
       </tbody>
@@ -59,15 +59,15 @@
   <h2>Karigars</h2>
   {% if karigars %}
   <div class="overflow-auto">
-    <table>
+    <table class="stack">
       <thead><tr><th>Name</th><th>Type</th><th class="n">Fine gold held (g)</th><th class="n">Limit (g)</th></tr></thead>
       <tbody>
         {% for k in karigars %}
         <tr>
-          <td><a href="/karigars/{{ k.id }}">{{ k.name }}</a></td>
-          <td>{{ PARTY[k.party_type] }}</td>
-          <td class="n">{{ k.held|g }}</td>
-          <td class="n">{{ k.cap_fine_mg|g if k.cap_fine_mg else "none" }}</td>
+          <td class="lead"><a href="/karigars/{{ k.id }}">{{ k.name }}</a></td>
+          <td data-label="Type">{{ PARTY[k.party_type] }}</td>
+          <td class="n" data-label="Fine gold held (g)">{{ k.held|g }}</td>
+          <td class="n" data-label="Limit (g)">{{ k.cap_fine_mg|g if k.cap_fine_mg else "none" }}</td>
         </tr>
         {% endfor %}
       </tbody>

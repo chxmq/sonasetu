@@ -31,29 +31,29 @@
 <section>
   <h2>Gold out and back</h2>
   <div class="overflow-auto">
-    <table>
+    <table class="stack">
       <thead>
         <tr><th>When</th><th>Line</th><th class="n">Gross (g)</th><th class="n">Stones (g)</th><th class="n">Touch</th><th class="n">Fine gold (g)</th><th>Karigar's answer</th><th></th></tr>
       </thead>
       <tbody>
         {% for e in entries %}
         <tr{% if e.void_at %} class="void"{% endif %}>
-          <td class="d">{{ e.created_at|when }}</td>
-          <td>{{ KIND[e.kind] }}{% if e.pieces %}, {{ e.pieces }} pieces{% endif %}{% if e.note %}<br><small>{{ e.note }}</small>{% endif %}
+          <td class="d" data-label="When">{{ e.created_at|when }}</td>
+          <td class="lead">{{ KIND[e.kind] }}{% if e.pieces %}, {{ e.pieces }} pieces{% endif %}{% if e.note %}<br><small>{{ e.note }}</small>{% endif %}
             {%- if e.kind == "issue" and not e.void_at %}<br><small><a href="/entries/{{ e.id }}/challan">Challan {{ numbers[e.id] }}</a></small>{% endif %}</td>
-          <td class="n">{{ e.gross_mg|g }}</td>
-          <td class="n">{{ e.stone_mg|g if e.stone_mg }}</td>
-          <td class="n">{{ e.touch_bp|pct }}<br><small>{{ METHOD[e.touch_method] }}</small>
+          <td class="n" data-label="Gross (g)">{{ e.gross_mg|g }}</td>
+          <td class="n" data-label="Stones (g)">{{ e.stone_mg|g if e.stone_mg }}</td>
+          <td class="n" data-label="Touch">{{ e.touch_bp|pct }}<br><small>{{ METHOD[e.touch_method] }}</small>
             {%- if e.kind == "receipt" and e.touch_bp < job.target_touch_bp and not e.void_at %}<br><small class="bad">below {{ job.target_touch_bp|pct }}</small>{% endif %}</td>
-          <td class="n">{{ e.fine_mg|g }}</td>
-          <td>
+          <td class="n" data-label="Fine gold (g)">{{ e.fine_mg|g }}</td>
+          <td class="answer" data-label="Karigar's answer">
             {%- if e.void_at %}<span class="plain">Cancelled: {{ e.void_reason }}</span>
             {%- elif e.ack == "confirm" %}Confirmed{% if e.ack_via == "sim" %} <small>(demo phone)</small>{% endif %}
             {%- elif e.ack == "dispute" %}<span class="bad">Says it is wrong{% if e.ack_note %}: {{ e.ack_note }}{% endif %}</span>
             {%- else %}Awaiting reply{% endif %}
             {{ talk("entry:%d" % e.id) }}
           </td>
-          <td>{% if status == "open" and not e.void_at %}{{ cancel("/entries/%d/void" % e.id, "Cancel this line") }}{% endif %}</td>
+          <td class="actions">{% if status == "open" and not e.void_at %}{{ cancel("/entries/%d/void" % e.id, "Cancel this line") }}{% endif %}</td>
         </tr>
         {% endfor %}
       </tbody>
