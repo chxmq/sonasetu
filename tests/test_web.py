@@ -88,7 +88,7 @@ def test_reminder_button_reports_what_it_did(conn, client):
     service.add_entry(conn, jeweller, job, "issue", 1_000, 0, 9160, "declared")
     login(client)
     client.post("/reminders")
-    assert "1 reminders" in client.get("/").text
+    assert "1 reminder and 0 unanswered messages" in client.get("/").text
     assert "याद दिलाना" in client.get("/sim/1").text  # the reminder shows on the karigar's phone
 
 

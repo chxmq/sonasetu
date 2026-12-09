@@ -395,9 +395,11 @@ def media(message_id: int, conn: Conn, me: Me):
 @app.post("/reminders")
 def run_reminders(request: Request, conn: Conn, me: Me):
     counts = channel.scan(conn, service.today(), me["id"])
-    request.session["flash"] = (f"Reminder check done: {counts['reminders']} reminders and {counts['resent']} "
-                                f"unanswered messages sent to karigars, {counts['escalations']} alerts to you. "
-                                "Each goes out at most once a day.")
+    def n(count: int, thing: str) -> str:
+        return f"{count} {thing}{'' if count == 1 else 's'}"
+    request.session["flash"] = (f"Reminder check done: {n(counts['reminders'], 'reminder')} and "
+                                f"{n(counts['resent'], 'unanswered message')} sent to karigars, "
+                                f"{n(counts['escalations'], 'alert')} to you. Each goes out at most once a day.")
     return to("/")
 
 
