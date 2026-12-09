@@ -5,6 +5,7 @@ import logging
 import os
 import secrets
 import sqlite3
+import time
 from contextlib import asynccontextmanager
 from datetime import date, datetime
 from pathlib import Path
@@ -20,7 +21,7 @@ from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import assistant, channel, db, ledger, messages, seed, service, whatsapp
+from . import assistant, channel, db, gst, ledger, messages, seed, service, whatsapp
 from .ledger import Refused, parse_g, parse_pct, parse_rupees
 
 logging.basicConfig(level=logging.INFO)
@@ -63,6 +64,7 @@ templates.env.globals.update(
     PARTY={"karigar": "Karigar", "workshop": "Workshop"},
     LANG={"hi": "Hindi", "en": "English"},
     MODE={"upi": "UPI", "cash": "Cash"},
+    STATES=gst.STATES,
 )
 
 
@@ -156,12 +158,22 @@ def login_form(request: Request):
     return page(request, "login.html")
 
 
+# shortcut: wrong-password counts live in memory, so they reset on restart and assume one server process.
+FAILED_LOGINS: dict[str, list[float]] = {}
+LOCKOUT_SECONDS, LOCKOUT_TRIES = 15 * 60, 5
+
+
 @app.post("/login")
 def login(request: Request, conn: Conn, phone: Annotated[str, Form()], password: Annotated[str, Form()]):
-    # shortcut: no limit on wrong passwords; add one before real shops log in.
+    key = "".join(c for c in phone if c.isdigit())[-10:]
+    recent = [t for t in FAILED_LOGINS.get(key, []) if time.monotonic() - t < LOCKOUT_SECONDS]
+    if len(recent) >= LOCKOUT_TRIES:
+        raise Refused("Too many wrong passwords for this phone number. Try again in 15 minutes.")
     jid = service.login(conn, phone, password)
     if not jid:
+        FAILED_LOGINS[key] = recent + [time.monotonic()]
         raise Refused("Wrong phone number or password")
+    FAILED_LOGINS.pop(key, None)
     request.session["jid"] = jid
     return to("/")
 
@@ -192,9 +204,42 @@ def karigar(request: Request, rel_id: int, conn: Conn, me: Me):
 
 
 @app.post("/karigars/{rel_id}")
-def set_cap(rel_id: int, conn: Conn, me: Me, cap: Annotated[str, Form()] = ""):
-    service.set_cap(conn, me["id"], rel_id, _cap(cap))
+def update_karigar(rel_id: int, conn: Conn, me: Me, cap: Annotated[str, Form()] = "", gstin: Annotated[str, Form()] = "",
+                   address: Annotated[str, Form()] = "", state_code: Annotated[str, Form()] = ""):
+    service.update_karigar(conn, me["id"], rel_id, _cap(cap), gstin, address, state_code)
     return to(f"/karigars/{rel_id}")
+
+
+@app.get("/profile")
+def profile(request: Request, me: Me):
+    return page(request, "profile.html", me)
+
+
+@app.post("/profile")
+def save_profile(request: Request, conn: Conn, me: Me, upi_vpa: Annotated[str, Form()] = "",
+                 gstin: Annotated[str, Form()] = "", address: Annotated[str, Form()] = ""):
+    service.update_profile(conn, me["id"], upi_vpa, gstin, address)
+    request.session["flash"] = "Saved."
+    return to("/profile")
+
+
+def _rate(text: str) -> int | None:
+    return parse_rupees(text, "Gold rate", lo=1) if text.strip() else None
+
+
+@app.get("/entries/{entry_id}/challan")
+def challan(request: Request, entry_id: int, conn: Conn, me: Me, rate: str = ""):
+    data = service.challan(conn, me["id"], entry_id)
+    value = gst.value_paise(data["entry"]["fine_mg"], _rate(rate))
+    return page(request, "challan.html", me, rate=rate, value=value, copies=("Original for the job worker",
+                "Duplicate for the transporter", "Triplicate for the jeweller"), **data)
+
+
+@app.get("/exports/job-work.csv")
+def job_work_csv(conn: Conn, me: Me, start: str, end: str, rate: str = ""):
+    rows = service.job_work_rows(conn, me["id"], _date(start, "From"), _date(end, "To"))
+    return PlainTextResponse(gst.ca_csv(rows, _rate(rate)), media_type="text/csv", headers={
+        "Content-Disposition": f'attachment; filename="sonasetu-job-work-{start}-to-{end}.csv"'})
 
 
 @app.post("/karigars/{rel_id}/jobs")

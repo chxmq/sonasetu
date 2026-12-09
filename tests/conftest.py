@@ -22,6 +22,8 @@ def isolated(tmp_path, monkeypatch):
     def no_network(*args, **kwargs):
         raise AssertionError(f"Unexpected network call: {args[:2]}")
     monkeypatch.setattr(net, "request", no_network)
+    from sonasetu import app
+    app.FAILED_LOGINS.clear()
 
 
 @pytest.fixture

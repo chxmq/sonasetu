@@ -102,4 +102,11 @@ def pct(bp: int) -> str:
 
 
 def rupees(paise: int) -> str:
-    return f"{'-' if paise < 0 else ''}{abs(paise) // 100:,}.{abs(paise) % 100:02d}"
+    """Indian grouping: 6,99,300.00."""
+    whole, part = divmod(abs(paise), 100)
+    digits = str(whole)
+    if len(digits) > 3:
+        head = digits[:-3]
+        pairs = [head[max(0, i - 2):i] for i in range(len(head), 0, -2)]  # from the right, two digits at a time
+        digits = ",".join(reversed(pairs)) + "," + digits[-3:]
+    return f"{'-' if paise < 0 else ''}{digits}.{part:02d}"

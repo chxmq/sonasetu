@@ -1,0 +1,17 @@
+# The deadline check: 9 AM and 5 PM India time. Needs the repository secrets APP_URL and CRON_TOKEN.
+name: reminders
+on:
+  schedule:
+    - cron: "30 3 * * *"
+    - cron: "30 11 * * *"
+  workflow_dispatch:
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          APP_URL: ${{ secrets.APP_URL }}
+          CRON_TOKEN: ${{ secrets.CRON_TOKEN }}
+        run: |
+          if [ -z "$APP_URL" ]; then echo "APP_URL is not set; skipping"; exit 0; fi
+          curl -fsS --max-time 60 -X POST "$APP_URL/tasks/deadline-scan" -H "X-Cron-Token: $CRON_TOKEN"

@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Your shop · SonaSetu{% endblock %}
+{% block main %}
+<h1>{{ me.name }}</h1>
+<p>Login phone +{{ me.phone }}</p>
+<form method="post" action="/profile" class="narrow-left">
+  <label>Your UPI ID, for payments karigars make to you <input name="upi_vpa" value="{{ me.upi_vpa or '' }}" placeholder="shop@bank"></label>
+  <label>GSTIN <input name="gstin" value="{{ me.gstin or '' }}" placeholder="29ABCDE1234F1Z5" maxlength="15" autocapitalize="characters"></label>
+  <label>Shop address, as it should appear on job-work challans
+    <textarea name="address" rows="3" maxlength="300">{{ me.address or '' }}</textarea></label>
+  <button>Save</button>
+</form>
+<p><small>GSTIN and address are only used on the job-work challans you print. SonaSetu does not file anything with GST.</small></p>
+{% endblock %}

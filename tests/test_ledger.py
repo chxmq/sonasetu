@@ -81,6 +81,7 @@ def test_formatting():
     assert (ledger.g(24_360), ledger.g(-425), ledger.g(5)) == ("24.360", "-0.425", "0.005")
     assert ledger.pct(9_160) == "91.60"
     assert (ledger.rupees(4_337_500), ledger.rupees(-50)) == ("43,375.00", "-0.50")
+    assert (ledger.rupees(69_930_000), ledger.rupees(123_456_789_000)) == ("6,99,300.00", "1,23,45,67,890.00")
 
 
 # --- invariants over many random cases -------------------------------------------------------------

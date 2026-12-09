@@ -63,3 +63,14 @@ details.cancel summary::after { display: none; }
 .msg audio { width: 100%; height: 2.25rem; }
 .heard { border-left: .2rem solid var(--pico-primary-border); padding-left: .5rem; margin-top: .35rem; }
 .inline-end { float: right; margin: -3rem 0 0; }
+.narrow-left { max-width: 32rem; }
+.challan { page-break-after: always; break-after: page; }
+.challan header { margin-bottom: .5rem; }
+.challan .copy { float: right; font-size: .85rem; color: var(--pico-muted-color); }
+.challan th { width: 1%; white-space: nowrap; }
+.signs { display: flex; justify-content: space-between; margin-top: 3rem; }
+@media print {
+  .no-print, header.container, .flash { display: none !important; }
+  body, .challan { font-size: 11pt; box-shadow: none; }
+  main.container { max-width: none; padding: 0; }
+}

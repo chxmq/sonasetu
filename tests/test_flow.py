@@ -41,7 +41,7 @@ def test_gold_limit_blocks_a_lot_that_would_exceed_it(conn):
     assert service.exposure(conn, rel) == 99_900
     with pytest.raises(Refused, match="above your limit"):
         service.add_entry(conn, jeweller, job, "issue", 30_000, 0, 9990, "declared")
-    service.set_cap(conn, jeweller, rel, None)
+    service.update_karigar(conn, jeweller, rel, None)
     service.add_entry(conn, jeweller, job, "issue", 30_000, 0, 9990, "declared")
     assert service.exposure(conn, rel) == 129_870
 

@@ -29,7 +29,8 @@
         {% for e in entries %}
         <tr{% if e.void_at %} class="void"{% endif %}>
           <td class="d">{{ e.created_at|when }}</td>
-          <td>{{ KIND[e.kind] }}{% if e.pieces %}, {{ e.pieces }} pieces{% endif %}{% if e.note %}<br><small>{{ e.note }}</small>{% endif %}</td>
+          <td>{{ KIND[e.kind] }}{% if e.pieces %}, {{ e.pieces }} pieces{% endif %}{% if e.note %}<br><small>{{ e.note }}</small>{% endif %}
+            {%- if e.kind == "issue" and not e.void_at %}<br><small><a href="/entries/{{ e.id }}/challan">Challan SS/{{ e.id }}</a></small>{% endif %}</td>
           <td class="n">{{ e.gross_mg|g }}</td>
           <td class="n">{{ e.stone_mg|g if e.stone_mg }}</td>
           <td class="n">{{ e.touch_bp|pct }}<br><small>{{ METHOD[e.touch_method] }}</small>

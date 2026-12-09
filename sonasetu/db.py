@@ -5,6 +5,7 @@ Nothing is edited or deleted: a mistake is cancelled with a reason (void) and wr
 """
 import os
 import sqlite3
+from pathlib import Path
 
 LANGS = ("hi", "en")
 PARTY_TYPES = ("karigar", "workshop")
@@ -160,7 +161,9 @@ class StaleDatabase(RuntimeError):
 def connect() -> sqlite3.Connection:
     # shortcut: one SQLite file, enough for one small server; move to Postgres when the app needs a second instance.
     # isolation_level=None: transactions are opened and closed by the caller (see app.get_conn).
-    conn = sqlite3.connect(os.environ.get("SONASETU_DB", "sonasetu.db"), isolation_level=None, check_same_thread=False)
+    path = Path(os.environ.get("SONASETU_DB", "sonasetu.db"))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     return conn

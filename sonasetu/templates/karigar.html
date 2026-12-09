@@ -13,12 +13,23 @@
     {% if rel.cap_fine_mg %}of a limit of {{ rel.cap_fine_mg|g }} g{% endif %}
   </p>
   {% if rel.cap_fine_mg and held > 0 %}<progress value="{{ held }}" max="{{ rel.cap_fine_mg }}"></progress>{% endif %}
-  <form method="post" action="/karigars/{{ rel.id }}" class="inline">
-    <label>Most fine gold he may hold (g)
-      <input name="cap" inputmode="decimal" placeholder="no limit" value="{{ rel.cap_fine_mg|g if rel.cap_fine_mg }}">
-    </label>
-    <button class="outline small">Save limit</button>
-  </form>
+  <details>
+    <summary>Gold limit and challan details</summary>
+    <form method="post" action="/karigars/{{ rel.id }}">
+      <label>Most fine gold he may hold (g)
+        <input name="cap" inputmode="decimal" placeholder="no limit" value="{{ rel.cap_fine_mg|g if rel.cap_fine_mg }}">
+      </label>
+      <div class="grid">
+        <label>His GSTIN, if registered <input name="gstin" value="{{ rel.gstin or '' }}" maxlength="15" autocapitalize="characters"></label>
+        <label>His state, if not registered
+          <select name="state_code"><option value="">—</option>
+            {% for code, state in STATES.items() %}<option value="{{ code }}"{% if code == rel.state_code %} selected{% endif %}>{{ state }}</option>{% endfor %}
+          </select></label>
+      </div>
+      <label>His address, for job-work challans <textarea name="address" rows="2" maxlength="300">{{ rel.address or '' }}</textarea></label>
+      <button class="outline small">Save</button>
+    </form>
+  </details>
 </section>
 
 <section>

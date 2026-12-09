@@ -14,7 +14,7 @@ import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from . import ledger, messages
+from . import gst, ledger, messages
 from .ledger import Refused
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -113,9 +113,20 @@ def relationships(conn, jeweller_id: int) -> list[dict]:
     return [dict(r, held=exposure(conn, r["id"])) for r in rows]
 
 
-def set_cap(conn, jeweller_id: int, rel_id: int, cap_fine_mg: int | None) -> None:
+def update_karigar(conn, jeweller_id: int, rel_id: int, cap_fine_mg: int | None, gstin_value: str | None = None,
+                   address: str | None = None, state_code: str | None = None) -> None:
+    """This jeweller's settings for a karigar: the gold limit, and the details his job-work challans need."""
     relationship(conn, jeweller_id, rel_id)
-    conn.execute("UPDATE relationship SET cap_fine_mg = ? WHERE id = ?", (cap_fine_mg, rel_id))
+    if state_code and state_code not in gst.STATES:
+        raise Refused("Pick a state from the list")
+    conn.execute("UPDATE relationship SET cap_fine_mg = ?, gstin = ?, address = ?, state_code = ? WHERE id = ?",
+                 (cap_fine_mg, gst.gstin(gstin_value), text(address, "Address", 300, required=False),
+                  state_code or None, rel_id))
+
+
+def update_profile(conn, jeweller_id: int, upi_vpa: str | None, gstin_value: str | None, address: str | None) -> None:
+    conn.execute("UPDATE jeweller SET upi_vpa = ?, gstin = ?, address = ? WHERE id = ?",
+                 (vpa(upi_vpa), gst.gstin(gstin_value), text(address, "Address", 300, required=False), jeweller_id))
 
 
 def exposure(conn, rel_id: int) -> int:
@@ -503,3 +514,37 @@ def job_view(conn, jeweller_id: int, job_id: int) -> dict:
         rec=summary(conn, job), settlement=settlement,
         payment=conn.execute("SELECT * FROM payment_live WHERE settlement_id = ?", (settlement["id"],)).fetchone()
         if settlement else None)
+
+
+# --- job-work paperwork --------------------------------------------------------------------------
+
+def challan(conn, jeweller_id: int, entry_id: int) -> dict:
+    """Everything a delivery challan for one lot of gold given needs."""
+    e = conn.execute("""SELECT e.*, j.title, j.work_type, j.due_date, j.relationship_id FROM entry_all e
+                        JOIN job j ON j.id = e.job_id JOIN relationship r ON r.id = j.relationship_id
+                        WHERE e.id = ? AND r.jeweller_id = ? AND e.kind = 'issue'""", (entry_id, jeweller_id)).fetchone()
+    if not e:
+        raise Refused("Challans are for gold given. Line not found.")
+    rel = relationship(conn, jeweller_id, e["relationship_id"])
+    me = conn.execute("SELECT * FROM jeweller WHERE id = ?", (jeweller_id,)).fetchone()
+    mine, theirs = gst.state_of(me["gstin"], None), gst.state_of(rel["gstin"], rel["state_code"])
+    return dict(entry=e, rel=rel, shop=me, hsn=gst.hsn(e["work_type"]), number=gst.challan_no(entry_id),
+                inter_state=bool(mine and theirs and mine != theirs), state=gst.STATES.get(theirs or "", ""),
+                return_by=(datetime.fromisoformat(e["created_at"]).astimezone(IST).date()
+                           + timedelta(days=JOB_WORK_DAYS)).isoformat())
+
+
+def job_work_rows(conn, jeweller_id: int, start: date, end: date) -> list[dict]:
+    """Gold sent and received back between two dates (India time), not counting cancelled lines."""
+    rows = conn.execute(
+        """SELECT e.*, j.title, j.work_type, k.name AS karigar, r.gstin AS k_gstin, r.state_code,
+                  (SELECT GROUP_CONCAT('SS/' || i.id, '; ') FROM entry_live i WHERE i.job_id = j.id AND i.kind = 'issue')
+                    AS issue_challans
+           FROM entry_live e JOIN job j ON j.id = e.job_id JOIN relationship r ON r.id = j.relationship_id
+           JOIN karigar k ON k.id = r.karigar_id WHERE r.jeweller_id = ? ORDER BY e.id""", (jeweller_id,)).fetchall()
+    picked = []
+    for r in rows:
+        day = datetime.fromisoformat(r["created_at"]).astimezone(IST).date()
+        if start <= day <= end:
+            picked.append(dict(r, date=day.strftime("%d-%m-%Y")))
+    return picked

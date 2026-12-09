@@ -93,4 +93,16 @@
     </form>
   </details>
 </section>
+
+<section>
+  <h2>Job-work records for your CA</h2>
+  <form method="get" action="/exports/job-work.csv" class="grid">
+    <label>From <input type="date" name="start" required></label>
+    <label>To <input type="date" name="end" required></label>
+    <label>Gold rate, for values (₹/g, optional) <input name="rate" inputmode="decimal" placeholder="7000"></label>
+    <button class="outline">Download CSV</button>
+  </form>
+  <p><small>Every lot sent to a karigar, with its challan number, and every lot received back, for your CA to prepare
+    the job-work return (ITC-04). Print a challan from the line on the job page.</small></p>
+</section>
 {% endblock %}

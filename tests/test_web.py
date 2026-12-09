@@ -129,3 +129,17 @@ def test_voice_notes_are_private_to_their_jeweller(conn, client, monkeypatch, fa
     service.add_jeweller(conn, "Other Shop", "5550000009", "pw2")
     login(client, "5550000009", "pw2")
     assert client.get(f"/media/{note}").status_code == 303
+
+
+def test_five_wrong_passwords_lock_the_phone_for_15_minutes(conn, client, monkeypatch):
+    shop(conn)
+    for _ in range(5):
+        login(client, password="guess")
+    login(client)  # the right password, too late
+    assert client.get("/").headers["location"] == "/login"
+    assert "Too many wrong passwords" in client.get("/login").text
+    from sonasetu import app as app_module
+    clock = __import__("time").monotonic() + 15 * 60 + 1
+    monkeypatch.setattr(app_module.time, "monotonic", lambda: clock)
+    login(client)
+    assert client.get("/").status_code == 200
