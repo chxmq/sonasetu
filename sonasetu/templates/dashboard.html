@@ -1,0 +1,92 @@
+{% extends "base.html" %}
+{% from "_forms.html" import select %}
+{% block main %}
+<section>
+  <h2>Needs attention</h2>
+  {% set flagged = jobs|selectattr("attention")|list %}
+  {% if flagged %}
+  <ul class="attention">
+    {% for j in flagged %}
+    <li>
+      <a href="/jobs/{{ j.id }}">#{{ j.id }} {{ j.title }}</a>, {{ j.karigar }}:
+      {% if j.overdue %}{{ -j.days_to_due }} day{{ "s" if j.days_to_due < -1 }} past the due date with {{ j.out_mg|g }} g fine gold not returned{% if j.unanswered %}, and no answer to {{ j.unanswered }} line{{ "s" if j.unanswered > 1 }}{% endif %}.{% endif %}
+      {% if j.disputed %}The karigar says {{ j.disputed }} line{{ "s are" if j.disputed > 1 else " is" }} wrong.{% endif %}
+      {% if j.status == "settlement_disputed" %}The karigar does not accept the settlement.{% endif %}
+      {% if j.status == "payment_disputed" %}The karigar says the payment is wrong.{% endif %}
+      {% if j.due_after_occasion %}The karigar's due date is after the customer's occasion.{% endif %}
+      {% if j.near_job_work_limit %}Gold has been out {{ j.days_out }} days. Under GST job-work rules it must be back within a year.{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p>Nothing is overdue or disputed.</p>
+  {% endif %}
+</section>
+
+<section>
+  <h2>Open jobs</h2>
+  {% if jobs %}
+  <div class="overflow-auto">
+    <table>
+      <thead><tr><th>Job</th><th>Karigar</th><th>Due</th><th>Occasion</th><th class="n">Fine gold out (g)</th><th>Status</th></tr></thead>
+      <tbody>
+        {% for j in jobs %}
+        <tr>
+          <td><a href="/jobs/{{ j.id }}">#{{ j.id }} {{ j.title }}</a></td>
+          <td>{{ j.karigar }}</td>
+          <td class="d">{{ j.due_date|dmy }}<br><small{% if j.overdue %} class="bad"{% endif %}>
+            {%- if j.days_to_due > 0 %}in {{ j.days_to_due }} day{{ "s" if j.days_to_due > 1 }}
+            {%- elif j.days_to_due == 0 %}today
+            {%- else %}{{ -j.days_to_due }} day{{ "s" if j.days_to_due < -1 }} ago{% endif %}</small></td>
+          <td class="d">{{ j.occasion_date|dmy if j.occasion_date }}</td>
+          <td class="n">{{ j.out_mg|g }}</td>
+          <td>{{ STATUS[j.status] }}{% if j.unanswered %}<br><small>{{ j.unanswered }} line{{ "s" if j.unanswered > 1 }} awaiting his answer</small>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p>No open jobs. Open a karigar to give gold for a new job.</p>
+  {% endif %}
+</section>
+
+<section>
+  <h2>Karigars</h2>
+  {% if karigars %}
+  <div class="overflow-auto">
+    <table>
+      <thead><tr><th>Name</th><th>Type</th><th class="n">Fine gold held (g)</th><th class="n">Limit (g)</th></tr></thead>
+      <tbody>
+        {% for k in karigars %}
+        <tr>
+          <td><a href="/karigars/{{ k.id }}">{{ k.name }}</a></td>
+          <td>{{ PARTY[k.party_type] }}</td>
+          <td class="n">{{ k.held|g }}</td>
+          <td class="n">{{ k.cap_fine_mg|g if k.cap_fine_mg else "none" }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+  <details>
+    <summary role="button" class="outline">Add a karigar or workshop</summary>
+    <form method="post" action="/karigars">
+      <div class="grid">
+        <label>Name <input name="name" required></label>
+        <label>WhatsApp number <input name="phone" inputmode="numeric" placeholder="10 digits" required></label>
+      </div>
+      <div class="grid">
+        <label>You give the gold to {{ select("party_type", {"karigar": "one karigar", "workshop": "a workshop or head karigar"}) }}</label>
+        <label>Language {{ select("lang", LANG) }}</label>
+      </div>
+      <div class="grid">
+        <label>Most fine gold he may hold (g) <input name="cap" inputmode="decimal" placeholder="no limit"></label>
+        <label>His UPI ID <input name="upi_vpa" placeholder="name@bank"></label>
+      </div>
+      <button>Add</button>
+    </form>
+  </details>
+</section>
+{% endblock %}

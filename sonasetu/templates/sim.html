@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Karigar's phone · SonaSetu{% endblock %}
+{% block main %}
+<hgroup>
+  <h1>Karigar's phone</h1>
+  <p>A stand-in for WhatsApp, which is not connected yet. It shows what the karigar would receive and lets you answer as him.</p>
+</hgroup>
+
+{% if not rels %}
+<p>Add a karigar on the <a href="/">dashboard</a> first.</p>
+{% else %}
+<p class="who">
+  {% for r in rels %}<a href="/sim/{{ r.id }}"{% if rel and r.id == rel.id %} aria-current="page"{% endif %}>{{ r.name }}</a>{% endfor %}
+</p>
+{% endif %}
+
+{% if rel %}
+<div class="phone" lang="{{ rel.lang }}">
+  {% for line in balance %}<p class="msg pinned">{{ line }}</p>{% endfor %}
+  {% for m in feed %}
+  <div class="msg{% if m.who == 'karigar' %} mine{% endif %}">
+    <p{% if m.voided %} class="void"{% endif %}>{{ m.text }}</p>
+    {% if m.voided %}<p>{{ m.voided }}</p>{% endif %}
+    {% if m.open %}
+    <form method="post" action="/sim/{{ rel.id }}/ack">
+      <input type="hidden" name="subject" value="{{ m.subject }}">
+      <input type="hidden" name="subject_id" value="{{ m.id }}">
+      <input name="note" placeholder="If wrong, what is wrong?" aria-label="If wrong, what is wrong?" lang="en">
+      <div class="grid">
+        <button name="action" value="confirm">{{ buttons.confirm }}</button>
+        <button name="action" value="dispute" class="secondary">{{ buttons.dispute }}</button>
+      </div>
+    </form>
+    {% endif %}
+    <small>{{ m.at|when }}</small>
+  </div>
+  {% else %}
+  <p class="msg">No messages yet.</p>
+  {% endfor %}
+</div>
+{% endif %}
+{% endblock %}

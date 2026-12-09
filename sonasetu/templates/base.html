@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}SonaSetu{% endblock %}</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@picocss/pico@2.1.1/css/pico.min.css">
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <header class="container">
+    <nav>
+      <ul>
+        <li><a href="/" class="brand">SonaSetu</a></li>
+      </ul>
+      {% if me %}
+      <ul>
+        <li>{{ me.name }}</li>
+        <li><a href="/">Dashboard</a></li>
+        <li><a href="/sim">Karigar's phone</a></li>
+        <li><form method="post" action="/logout"><button class="outline secondary small">Log out</button></form></li>
+      </ul>
+      {% endif %}
+    </nav>
+  </header>
+  <main class="container">
+    {% if flash %}<p class="flash" role="alert">{{ flash }}</p>{% endif %}
+    {% block main %}{% endblock %}
+  </main>
+</body>
+</html>

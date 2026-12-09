@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% from "_forms.html" import select, weighing %}
+{% block title %}{{ rel.name }} · SonaSetu{% endblock %}
+{% block main %}
+<hgroup>
+  <h1>{{ rel.name }}</h1>
+  <p>{{ PARTY[rel.party_type] }} · +{{ rel.phone }} · messages in {{ LANG[rel.lang] }}{% if rel.upi_vpa %} · {{ rel.upi_vpa }}{% endif %}</p>
+</hgroup>
+
+<section>
+  <p class="big">
+    {% if held >= 0 %}Holds <strong>{{ held|g }} g</strong> fine gold{% else %}You owe him <strong>{{ (-held)|g }} g</strong> fine gold{% endif %}
+    {% if rel.cap_fine_mg %}of a limit of {{ rel.cap_fine_mg|g }} g{% endif %}
+  </p>
+  {% if rel.cap_fine_mg and held > 0 %}<progress value="{{ held }}" max="{{ rel.cap_fine_mg }}"></progress>{% endif %}
+  <form method="post" action="/karigars/{{ rel.id }}" class="inline">
+    <label>Most fine gold he may hold (g)
+      <input name="cap" inputmode="decimal" placeholder="no limit" value="{{ rel.cap_fine_mg|g if rel.cap_fine_mg }}">
+    </label>
+    <button class="outline small">Save limit</button>
+  </form>
+</section>
+
+<section>
+  <h2>Jobs</h2>
+  {% if jobs %}
+  <div class="overflow-auto">
+    <table>
+      <thead><tr><th>Job</th><th>Work</th><th>Due</th><th>Status</th></tr></thead>
+      <tbody>
+        {% for j in jobs %}
+        <tr><td><a href="/jobs/{{ j.id }}">#{{ j.id }} {{ j.title }}</a></td><td>{{ WORK[j.work_type] }}</td><td class="d">{{ j.due_date|dmy }}</td><td>{{ STATUS[j.status] }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p>No jobs yet.</p>
+  {% endif %}
+</section>
+
+<section>
+  <h2>Give gold for a new job</h2>
+  <form method="post" action="/karigars/{{ rel.id }}/jobs">
+    <label>Job name <input name="title" placeholder="Bridal necklace set" required></label>
+    <div class="grid">
+      <label>Kind of work {{ select("work_type", WORK, last.work_type if last) }}</label>
+      <label>Touch the finished piece must test at
+        <input name="target_touch" inputmode="decimal" placeholder="91.60" value="{{ last.target_touch_bp|pct if last }}" required>
+      </label>
+    </div>
+    <div class="grid">
+      <label>Agreed wastage (%)
+        <input name="wastage" inputmode="decimal" value="{{ last.wastage_bp|pct if last }}" required>
+      </label>
+      <label>Wastage is counted on the {{ select("basis", BASIS, last.basis if last) }}</label>
+    </div>
+    <div class="grid">
+      <label>Labour (₹)
+        <input name="labour" inputmode="decimal" value="{{ last.labour_paise|rupees|replace(',', '') if last }}" required>
+      </label>
+      <label>Labour is paid {{ select("labour_basis", LABOUR, last.labour_basis if last) }}</label>
+    </div>
+    <div class="grid">
+      <label>Karigar's due date <input type="date" name="due_date" required></label>
+      <label>Customer's occasion date, if any <input type="date" name="occasion_date"></label>
+    </div>
+    <h3>First lot of gold</h3>
+    {{ weighing() }}
+    <button>Give gold and ask him to confirm</button>
+    {% if last %}<small>The terms above are copied from his last job. Change them if this job differs.</small>{% endif %}
+  </form>
+</section>
+{% endblock %}

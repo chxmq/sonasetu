@@ -1,0 +1,57 @@
+/* Pico does the base. This file holds the brand colour and the few things Pico has no element for. */
+:root[data-theme=light] {
+  --pico-font-size: 100%;
+  --pico-primary: #8b1e2f;
+  --pico-primary-background: #6e1423;
+  --pico-primary-border: #6e1423;
+  --pico-primary-underline: rgba(139, 30, 47, .4);
+  --pico-primary-hover: #4a0d18;
+  --pico-primary-hover-background: #4a0d18;
+  --pico-primary-hover-border: #4a0d18;
+  --pico-primary-hover-underline: #4a0d18;
+  --pico-primary-focus: rgba(201, 147, 46, .5);
+  --pico-primary-inverse: #fff;
+}
+
+.brand { font-weight: 700; font-size: 1.25rem; text-decoration: none; }
+nav form, nav button { margin: 0; }
+button.small, [role=button].small { padding: .35rem .8rem; font-size: .9rem; width: auto; }
+.narrow { max-width: 26rem; margin-inline: auto; }
+.big { font-size: 1.25rem; margin-bottom: .5rem; }
+section { margin-bottom: 3rem; }
+
+.flash { background: #fdecea; border-left: .25rem solid #b3261e; padding: .75rem 1rem; }
+.bad { color: #b3261e; font-weight: 600; }
+.status { background: #f3e6cc; color: #4a0d18; border-radius: 2rem; padding: .25rem .9rem; font-weight: 600; }
+.attention li { margin-bottom: .5rem; }
+
+td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+td.d { white-space: nowrap; }
+tr.void td { color: var(--pico-muted-color); text-decoration: line-through; }
+tr.void .plain { text-decoration: none; display: inline-block; }
+table.sums { max-width: 38rem; }
+table.sums tr.total td { font-weight: 700; border-top: 2px solid var(--pico-primary-background); }
+
+form.inline { display: flex; gap: 1rem; align-items: end; max-width: 30rem; }
+form.inline label { flex: 1; margin: 0; }
+form.inline button { margin-bottom: var(--pico-spacing); }
+details.cancel { margin: 0; }
+details.cancel summary { font-size: .9rem; color: var(--pico-muted-color); }
+details.cancel form { margin-top: .5rem; min-width: 14rem; }
+
+.pay { display: flex; gap: 1.5rem; align-items: center; flex-wrap: wrap; margin-bottom: 1rem; }
+.qr svg { display: block; width: 11rem; height: 11rem; }
+
+.who { display: flex; gap: .5rem; flex-wrap: wrap; margin-bottom: 1rem; }
+.who a { padding: .35rem .9rem; border: 1px solid var(--pico-primary-border); border-radius: 2rem; text-decoration: none; }
+.who a[aria-current] { background: var(--pico-primary-background); color: #fff; }
+.phone { max-width: 28rem; background: #ece5dd; border-radius: 1rem; padding: 1rem; }
+.msg { background: #fff; border-radius: .6rem; padding: .6rem .8rem; margin: 0 2.5rem .6rem 0; }
+.msg.mine { background: #dcf8c6; margin: 0 0 .6rem 2.5rem; }
+.msg.pinned { background: #fff8e1; margin-right: 0; font-size: .9rem; }
+.msg p { white-space: pre-line; margin-bottom: .4rem; }
+.msg p.void { text-decoration: line-through; color: var(--pico-muted-color); }
+.msg form { margin: .5rem 0 0; }
+.msg form input, .msg form button { margin-bottom: .4rem; }
+.msg small { color: var(--pico-muted-color); }
+details.cancel summary::after { display: none; }
