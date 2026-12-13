@@ -1,4 +1,4 @@
-"""WhatsApp Cloud API: check and read the webhook, send messages, download voice notes.
+"""WhatsApp Cloud API: check and read the webhook, send messages, photos and voice notes, download voice notes.
 
 Set WHATSAPP_TOKEN, WHATSAPP_PHONE_NUMBER_ID, WHATSAPP_APP_SECRET and WHATSAPP_VERIFY_TOKEN.
 Without them nothing is sent and the simulator is the only way to answer.
@@ -76,17 +76,37 @@ def parse(payload) -> tuple[list[dict], list[dict]]:
     return inbound, statuses
 
 
-def send(to: str, body: str, buttons: list | None = None) -> str:
-    """Send a text, or a text with up to 3 reply buttons. Returns WhatsApp's message id."""
+def send(to: str, body: str, buttons: list | None = None, image: str | None = None) -> str:
+    """Send a text, or a text with up to 3 reply buttons and an uploaded photo above it. Returns WhatsApp's message id."""
     if buttons:
         if len(body) > 1024:
             raise Failed("Message too long for reply buttons (1024 characters)")
         message = {"type": "interactive", "interactive": {
             "type": "button", "body": {"text": body},
             "action": {"buttons": [{"type": "reply", "reply": {"id": i, "title": t}} for i, t in buttons]}}}
+        if image:
+            message["interactive"]["header"] = {"type": "image", "image": {"id": image}}
     else:
         message = {"type": "text", "text": {"body": body}}
     return _post(to, message)
+
+
+def send_audio(to: str, media_id: str, voice: bool) -> str:
+    """An uploaded audio file. voice=True shows it as a voice message, which needs OGG/Opus."""
+    return _post(to, {"type": "audio", "audio": {"id": media_id, "voice": voice}})
+
+
+def upload(data: bytes, mime: str, filename: str) -> str:
+    """Upload a photo or voice note for sending. Returns the media id, which WhatsApp keeps for 30 days."""
+    body, content_type = net.multipart({"messaging_product": "whatsapp", "type": mime}, "file", filename, data, mime)
+    try:
+        reply = net.request("POST", f"{_graph()}/{os.environ['WHATSAPP_PHONE_NUMBER_ID']}/media", data=body, timeout=30,
+                            headers={**_auth(), "Content-Type": content_type})
+        return json.loads(reply)["id"]
+    except net.Failed as e:
+        raise Failed(_explain(e.detail) or str(e), transient=e.transient) from None
+    except (KeyError, ValueError) as e:
+        raise Failed(f"Unexpected reply from WhatsApp: {e}", transient=True) from None
 
 
 def send_template(to: str, name: str, lang: str, param: str) -> str:

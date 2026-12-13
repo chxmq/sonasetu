@@ -1,4 +1,4 @@
-"""One test per finding from the production-readiness review, so each fix stays fixed."""
+"""Production behaviour: retries, the 24-hour window, locking, backups, limits and data kept private."""
 import http.client
 import http.cookiejar
 import inspect
@@ -10,7 +10,6 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import pytest
 
@@ -18,6 +17,7 @@ from sonasetu import admin, app as app_module, channel, db, net, seed, service, 
 from sonasetu.ledger import Refused
 from test_channel import KARIGAR, REAL, SHOP, body_of, heard_from, incoming, post, sent_to, tap, text, voice, wa  # noqa: F401
 from test_flow import TODAY, confirm_all, returned_job, shop
+from test_gst import FY
 from test_web import login
 
 
@@ -60,11 +60,10 @@ def test_the_simulated_phone_cannot_answer_for_a_real_karigar(conn, client):
     jeweller, rel, job, _ = shop(conn, **REAL)
     entry = service.add_entry(conn, jeweller, job, "issue", 1_000, 0, 9160, "declared")
     login(client, "9812345678")
-    headers = {"referer": f"http://testserver/sim/{rel}"}
-    client.post(f"/sim/{rel}/ack", data=dict(subject="entry", subject_id=entry, action="confirm"), headers=headers)
-    client.post(f"/sim/{rel}/send", data=dict(text="it was 40 g"), headers=headers)
-    page = client.get(f"/sim/{rel}").text
-    assert "only he can answer, on WhatsApp" in page and "सही है</button>" not in page
+    for r in (client.post(f"/api/sim/{rel}/ack", json=dict(subject="entry", subject_id=entry, action="confirm")),
+              client.post(f"/api/sim/{rel}/send", data=dict(text="it was 40 g"))):
+        assert r.status_code == 400 and "Only he can answer, on WhatsApp" in r.json()["error"]
+    assert client.get(f"/api/sim/{rel}").json()["demo"] is False  # the app shows him no buttons to tap
     assert conn.execute("SELECT COUNT(*) FROM ack").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM message WHERE direction = 'in'").fetchone()[0] == 0
     with pytest.raises(Refused, match="demo karigars"):
@@ -135,7 +134,28 @@ def test_a_send_cut_off_by_a_crash_is_sent_again(conn, wa):
     service.add_entry(conn, jeweller, job, "issue", 1_000, 0, 9160, "declared")
     conn.execute("UPDATE message SET status = 'sending' WHERE kind = 'ledger'")  # the process died mid-send
     channel.sweep(now=later(minutes=3))
+    assert conn.execute("SELECT status FROM message WHERE kind = 'ledger'").fetchone()[0] == "sending"  # maybe in flight
+    channel.recover()  # the server starting again
+    channel.flush()
     assert conn.execute("SELECT status FROM message WHERE kind = 'ledger'").fetchone()[0] == "sent"
+
+
+def test_the_sweep_never_sends_again_what_is_being_sent(conn, wa):
+    jeweller, _, job, _ = shop(conn, **REAL)
+    heard_from(conn)
+    service.add_entry(conn, jeweller, job, "issue", 1_000, 0, 9160, "declared")
+    old = later(minutes=-5).isoformat(timespec="seconds")
+    conn.execute("UPDATE message SET created_at = ? WHERE kind = 'ledger'", (old,))  # held for a while, now going out
+    sends = []
+
+    def send(body):
+        sends.append(body)
+        if len(sends) == 1:
+            channel.sweep()  # the minute's sweep runs while this send is still in flight
+        return {"messages": [{"id": f"wamid.{len(sends)}"}]}
+    wa.routes["/123/messages"] = send
+    channel.flush()
+    assert len(sends) == 1
 
 
 def test_a_dropped_connection_counts_as_temporary(monkeypatch):
@@ -169,7 +189,7 @@ def test_delivery_status_never_moves_backwards(conn, client, wa):
 # --- load ----------------------------------------------------------------------------------------
 
 def test_sixty_simultaneous_requests_all_succeed(conn, monkeypatch):
-    """The review's reproduction: 45+ simultaneous saves used to fail with 500s, and outsiders could cause it."""
+    """45+ simultaneous saves used to fail with 500s, and outsiders could cause it."""
     import uvicorn
     monkeypatch.setenv("CRON_TOKEN", "c" * 32)
     shop(conn)
@@ -184,21 +204,23 @@ def test_sixty_simultaneous_requests_all_succeed(conn, monkeypatch):
     try:
         jar = http.cookiejar.CookieJar()
         urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar)).open(
-            urllib.request.Request(f"http://127.0.0.1:{port}/login", data=b"phone=5550000001&password=pw"))
+            urllib.request.Request(f"http://127.0.0.1:{port}/api/login", data=b'{"phone": "5550000001", "password": "pw"}',
+                                   headers={"content-type": "application/json"}))
         cookie = "; ".join(f"{c.name}={c.value}" for c in jar)
 
         def call(i):
             save = i % 2 == 0
-            url = f"http://127.0.0.1:{port}/karigars/1" if save else f"http://127.0.0.1:{port}/tasks/deadline-scan"
-            request = urllib.request.Request(url, data=b"address=x" if save else b"",
-                                             headers={"cookie": cookie} if save else {})
+            url = f"http://127.0.0.1:{port}/api/karigars/1" if save else f"http://127.0.0.1:{port}/tasks/deadline-scan"
+            request = urllib.request.Request(url, data=b'{"address": "x"}' if save else b"",
+                                             headers={"cookie": cookie, "content-type": "application/json"} if save else {})
             try:
                 return urllib.request.urlopen(request, timeout=60).status
             except urllib.error.HTTPError as e:
                 return e.code
         with ThreadPoolExecutor(60) as pool:
             codes = list(pool.map(call, range(60)))
-        assert codes.count(200) == 30 and codes.count(403) == 30  # saves land on the karigar page; scans lack the token
+        assert codes.count(200) == 30 and codes.count(403) == 30  # every save is accepted; scans lack the token
+        assert conn.execute("SELECT address FROM relationship WHERE id = 1").fetchone()[0] == "x"
     finally:
         server.should_exit = True
 
@@ -215,9 +237,9 @@ def test_each_shop_keeps_its_own_name_language_and_upi_id(conn, client):
     service.ack(conn, conn.execute("SELECT id FROM karigar").fetchone()[0], "entry", 1, "confirm")
     service.ack(conn, 1, "settlement", service.propose_settlement(conn, b, job), "confirm")
     login(client, "9800000002", "pwb")
-    page = client.get(f"/jobs/{job}").text
-    assert "ravi.real%40okaxis" in page and "shopa.owner" not in page and "A's record" not in page
-    assert "messages in Hindi" in client.get(f"/karigars/{rel_b}").text
+    r = client.get(f"/api/orders/{job}")
+    assert "ravi.real%40okaxis" in r.json()["upi"]["link"] and "shopa.owner" not in r.text and "A's record" not in r.text
+    assert client.get(f"/api/karigars/{rel_b}").json()["karigar"]["lang"] == "hi"
 
 
 # --- accounts and backups ------------------------------------------------------------------------
@@ -227,11 +249,11 @@ def test_admin_adds_a_shop_and_resets_its_password(conn, monkeypatch, client):
     monkeypatch.setattr(admin.getpass, "getpass", lambda prompt: next(answers))
     admin.main(["add-shop", "Lakshmi Jewellers", "9845012345"])
     login(client, "9845012345", "first-password")
-    assert client.get("/").status_code == 200
+    assert client.get("/api/home").status_code == 200
     admin.main(["set-password", "9845012345"])
-    assert client.get("/").headers["location"] == "/login"  # the reset logged every session out
+    assert client.get("/api/home").status_code == 401  # the reset logged every session out
     login(client, "9845012345", "second-password")
-    assert client.get("/").status_code == 200
+    assert client.get("/api/home").status_code == 200
     with pytest.raises(SystemExit, match="already exists"):
         monkeypatch.setattr(admin.getpass, "getpass", lambda prompt: "x" * 12)
         admin.main(["add-shop", "Again", "9845012345"])
@@ -261,15 +283,18 @@ def test_the_sweep_backs_up_the_database_once_a_day_and_keeps_fourteen(conn):
 def test_oversized_requests_are_refused_before_they_are_read(conn, client):
     r = client.post("/webhook/whatsapp", content=b"x", headers={"content-length": str(7 * 1024 * 1024)})
     assert r.status_code == 413
+    chunks = (b"x" * 1024 * 1024 for _ in range(7))  # sent in pieces, with no size stated up front
+    assert client.post("/webhook/whatsapp", content=chunks).status_code == 411
 
 
 def test_security_headers_and_no_inline_script(conn, client):
-    headers = client.get("/login").headers
-    assert headers["x-frame-options"] == "DENY" and "script-src 'self'" in headers["content-security-policy"]
-    templates = Path(app_module.HERE / "templates")
-    for page in templates.glob("*.html"):
-        source = page.read_text()
-        assert "onclick=" not in source and 'style="' not in source and "<script>" not in source, page.name
+    for path in ("/api/me", "/", "/health"):  # refused, the app, and public: every response carries them
+        headers = client.get(path).headers
+        assert headers["x-frame-options"] == "DENY" and "script-src 'self'" in headers["content-security-policy"], path
+    index = app_module.HERE.parent / "web" / "index.html"
+    if index.is_file():  # the CSP allows no inline script, event handler or style attribute
+        source = index.read_text()
+        assert "onclick=" not in source and 'style="' not in source and "<script>" not in source
 
 
 def test_logging_out_ends_the_shops_other_sessions(conn):
@@ -278,8 +303,8 @@ def test_logging_out_ends_the_shops_other_sessions(conn):
     phone, laptop = TestClient(app_module.app, follow_redirects=False), TestClient(app_module.app, follow_redirects=False)
     login(phone)
     login(laptop)
-    phone.post("/logout")
-    assert laptop.get("/").headers["location"] == "/login"
+    phone.post("/api/logout")
+    assert laptop.get("/api/home").status_code == 401
 
 
 def test_a_stranger_guessing_cannot_lock_the_owner_out(conn, client):
@@ -289,7 +314,28 @@ def test_a_stranger_guessing_cannot_lock_the_owner_out(conn, client):
     for _ in range(6):
         login(stranger, password="guess")
     login(client)
-    assert client.get("/").status_code == 200
+    assert client.get("/api/home").status_code == 200
+
+
+def test_old_wrong_passwords_are_forgotten(conn, client, monkeypatch):
+    shop(conn)
+    for phone in ("5550000101", "5550000102"):
+        login(client, phone=phone, password="guess")
+    clock = time.monotonic() + app_module.LOCKOUT_SECONDS + 1
+    monkeypatch.setattr(app_module.time, "monotonic", lambda: clock)
+    login(client, phone="5550000103", password="guess")
+    assert set(app_module.FAILED_LOGINS) == {"testclient:5550000103", "*:5550000103"}
+
+
+def test_guessing_from_ever_new_addresses_still_locks_the_phone(conn, client):
+    """Behind a proxy the caller can write his own address, so each guess may seem to come from somewhere new."""
+    from fastapi.testclient import TestClient
+    shop(conn)
+    for i in range(app_module.PHONE_TRIES):
+        guesser = TestClient(app_module.app, follow_redirects=False, client=(f"198.51.100.{i}", 5000))
+        assert "Wrong" in login(guesser, password="guess").json()["error"]
+    r = login(client)
+    assert r.status_code == 400 and "Too many wrong passwords" in r.json()["error"]
 
 
 def test_every_write_route_opens_its_own_transaction():
@@ -319,16 +365,21 @@ def test_at_most_three_unanswered_items_are_resent_a_day(conn):
     for _ in range(12):
         service.add_entry(conn, jeweller, job, "issue", 1_000, 0, 9160, "declared")
     assert channel.scan(conn, TODAY, now=later(days=2))["resent"] == channel.RESENDS_PER_DAY
+    # The 5 PM check and the dashboard button run it again the same day: nothing more goes to him.
+    assert channel.scan(conn, TODAY, now=later(days=2))["resent"] == 0
+    assert channel.scan(conn, TODAY + timedelta(days=1), now=later(days=3))["resent"] == channel.RESENDS_PER_DAY
 
 
 def test_changing_the_due_date_tells_him_and_moves_the_reminders(conn, client):
     jeweller, rel, job, _ = shop(conn, due=TODAY - timedelta(days=1))
     service.add_entry(conn, jeweller, job, "issue", 1_000, 0, 9160, "declared")
     login(client)
-    client.post(f"/jobs/{job}/due-date", data=dict(due_date=str(TODAY + timedelta(days=10)), reason="Customer moved the wedding"))
+    r = client.post(f"/api/jobs/{job}/due-date", json=dict(due_date=str(TODAY + timedelta(days=10)), reason="Customer moved the wedding"))
+    assert r.json() == {"job_id": job}
+    assert client.get(f"/api/orders/{job}").json()["due_changes"][0]["reason"] == "Customer moved the wedding"
     assert "Customer moved the wedding" in conn.execute("SELECT body FROM message ORDER BY id DESC").fetchone()[0]
     assert channel.scan(conn, TODAY)["reminders"] == 0
-    assert not service.dashboard(conn, jeweller, TODAY)["jobs"][0]["overdue"]
+    assert not service.dashboard(conn, jeweller, TODAY)[0]["overdue"]
 
 
 def test_challans_are_numbered_per_shop_with_the_year_and_cancellations_print(conn, client):
@@ -340,9 +391,9 @@ def test_challans_are_numbered_per_shop_with_the_year_and_cancellations_print(co
     entry = service.add_entry(conn, jeweller, job, "issue", 1_000, 0, 9160, "declared")
     service.void_entry(conn, jeweller, entry, "Wrong bar")
     login(client)
-    page = client.get(f"/entries/{entry}/challan").text
-    assert "/0001" in page and str(TODAY.year) in page  # this shop's first, though the other shop wrote first
-    assert 'class="cancelled">CANCELLED: Wrong bar' in page
+    c = client.get(f"/api/entries/{entry}/challan").json()
+    assert c["number"] == f"SS/{FY}/0001"  # this shop's first, though the other shop wrote first
+    assert c["entry"]["void_at"] and c["entry"]["void_reason"] == "Wrong bar"  # printed as CANCELLED
 
 
 def test_stop_and_start(conn, client, wa):

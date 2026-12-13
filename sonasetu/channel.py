@@ -10,7 +10,8 @@ Outgoing: replies and notifications are queued as message rows in the same trans
 are about. flush() sends them. WhatsApp only allows free-form messages within 24 hours of the person's last
 message, so anything outside that window is held until he writes again; if an approved template is set up,
 one template message a day asks him to open the chat. Temporary failures are retried; demo numbers and
-people who sent STOP are never messaged.
+people who sent STOP are never messaged. A line goes with its photo of the scale, if one was taken, and every
+message to a karigar is followed by the same message as a voice note when Sarvam is set up.
 """
 import json
 import logging
@@ -30,9 +31,12 @@ MAX_TRIES = 4
 RESENDS_PER_DAY = 3                    # unanswered items re-sent to one karigar in one day, oldest first
 VOICE_KEEP_DAYS, STRANGER_KEEP_DAYS, BACKUPS_KEPT = 90, 30, 14
 MAX_AUDIO = 5 * 1024 * 1024
+MAX_PHOTO = 4 * 1024 * 1024
+PHOTO_EXT = {b"\xff\xd8\xff": ".jpg", b"\x89PNG\r\n\x1a\n": ".png"}  # by the file's first bytes, not its claimed type
+PHOTO_MIME = {".jpg": "image/jpeg", ".png": "image/png"}
 AUDIO_EXT = {"audio/ogg": ".ogg", "audio/opus": ".ogg", "audio/mpeg": ".mp3", "audio/mp4": ".m4a", "audio/aac": ".aac",
              "audio/amr": ".amr", "audio/webm": ".webm", "audio/wav": ".wav", "audio/x-wav": ".wav", "audio/x-m4a": ".m4a"}
-STOP_WORDS, START_WORDS = {"stop", "बंद", "रोको"}, {"start", "शुरू"}
+STOP_WORDS, START_WORDS = {"stop", "बंद", "रोको", "ನಿಲ್ಲಿಸಿ"}, {"start", "शुरू", "ಶುರು", "ಪ್ರಾರಂಭಿಸಿ"}
 DELIVERY_RANK = {"sent": 1, "delivered": 2, "read": 3}
 
 
@@ -52,6 +56,18 @@ def save_audio(data: bytes, mime: str) -> str:
     ext = AUDIO_EXT.get((mime or "").split(";")[0].strip().lower())
     if not ext:
         raise Refused("That is not a voice note. Record or pick an audio file.")
+    name = uuid.uuid4().hex + ext
+    (media_dir() / name).write_bytes(data)
+    return name
+
+
+def save_photo(data: bytes) -> str:
+    """A photo of the scale, kept as evidence with the lot it shows."""
+    if len(data) > MAX_PHOTO:
+        raise Refused("The photo can be up to 4 MB")
+    ext = next((e for magic, e in PHOTO_EXT.items() if data.startswith(magic)), None)
+    if not ext:
+        raise Refused("That is not a photo. Take one, or pick a JPEG or PNG.")
     name = uuid.uuid4().hex + ext
     (media_dir() / name).write_bytes(data)
     return name
@@ -163,6 +179,7 @@ def _answer(conn, message_id: int, understood: dict) -> None:
 
     def reply(body: str, **fields) -> None:
         fields.setdefault("jeweller_id", scope)
+        fields.setdefault("lang", lang)  # pass lang= when the body is written in another jeweller's language
         service.queue(conn, phone=m["phone"], karigar_id=karigar_id, channel=m["channel"],
                       kind=fields.pop("kind", "reply"), body=body, **fields)
 
@@ -182,9 +199,9 @@ def _answer(conn, message_id: int, understood: dict) -> None:
         row = service.feed_row(conn, subject, subject_id)
         if action == "dispute":
             reply(messages.ask_reason(row["lang"], row["jeweller"]), kind="ask_reason", subject=subject,
-                  subject_id=subject_id, jeweller_id=row["jeweller_id"])
+                  subject_id=subject_id, jeweller_id=row["jeweller_id"], lang=row["lang"])
         else:
-            reply(messages.recorded(row["lang"], action, row["jeweller"]))
+            reply(messages.recorded(row["lang"], action, row["jeweller"]), lang=row["lang"])
         return
     if "stop" in understood:
         conn.execute("UPDATE karigar SET opted_out_at = ? WHERE id = ?",
@@ -274,30 +291,75 @@ def flush() -> None:
             if not conn.execute("UPDATE message SET status = 'sending' WHERE id = ? AND status = 'pending'",
                                 (m["id"],)).rowcount:
                 continue  # another flush is sending it
-            if reason := _cannot_send(conn, m):
-                _set(conn, m["id"], status="not_sent", error=reason)
-                continue
-            if not _window_open(conn, m["phone"]):
-                _set(conn, m["id"], status="held", error="Waiting for him to message: WhatsApp's 24-hour window is closed")
-                _nudge(conn, m)
-                continue
-            body = m["body"]
-            if m["karigar_id"] and m["kind"] != "escalation" and not conn.execute(
-                    "SELECT 1 FROM message WHERE phone = ? AND direction = 'out' AND wamid IS NOT NULL", (m["phone"],)).fetchone():
-                body += "\n\n" + messages.text(service.lang_for(conn, m["karigar_id"]), "notice")  # the first message only
-            try:
-                wamid = whatsapp.send(m["phone"], body, json.loads(m["buttons"]) if m["buttons"] else None)
-                _set(conn, m["id"], status="sent", wamid=wamid, error=None)
+            try:  # from here on, any failure leaves the message to be tried again, never stuck in 'sending'
+                if reason := _cannot_send(conn, m):
+                    _set(conn, m["id"], status="not_sent", error=reason)
+                    continue
+                if not _window_open(conn, m["phone"]):
+                    _set(conn, m["id"], status="held", error="Waiting for him to message: WhatsApp's 24-hour window is closed")
+                    _nudge(conn, m)
+                    continue
+                body = m["body"]
+                if m["karigar_id"] and m["kind"] != "escalation" and not conn.execute(
+                        "SELECT 1 FROM message WHERE phone = ? AND direction = 'out' AND wamid IS NOT NULL",
+                        (m["phone"],)).fetchone():
+                    body += "\n\n" + messages.text(_lang(conn, m), "notice")  # the first message only
+                wamid = whatsapp.send(m["phone"], body, json.loads(m["buttons"]) if m["buttons"] else None, _image(conn, m))
             except Exception as e:  # anything unexpected is treated as temporary, and one message never stops the rest
                 tries = m["attempts"] + 1
                 retry = getattr(e, "transient", True) and tries < MAX_TRIES
                 _set(conn, m["id"], status="retry" if retry else "failed", attempts=tries,
                      error=f"{type(e).__name__}: {e}"[:500] if not isinstance(e, whatsapp.Failed) else str(e)[:500])
+                continue
+            _set(conn, m["id"], status="sent", wamid=wamid, error=None)
+            if m["karigar_id"] and m["kind"] != "escalation" and voice.configured():
+                _send_voice(m, _lang(conn, m))
     finally:
         conn.close()
 
 
+def _lang(conn, m) -> str:
+    """The language a message is written in. Rows from before schema 6 have none: then his jeweller's choice."""
+    return m["lang"] or service.lang_for(conn, m["karigar_id"], m["jeweller_id"])
+
+
+def _image(conn, m) -> str | None:
+    """The uploaded photo of the scale for a line, or None. The photo is extra evidence: if it cannot go, the line and
+    its buttons still do."""
+    photo = m["buttons"] and m["subject"] == "entry" and conn.execute(
+        "SELECT file FROM photo WHERE entry_id = ?", (m["subject_id"],)).fetchone()
+    if not photo:
+        return None
+    try:
+        return whatsapp.upload((media_dir() / photo["file"]).read_bytes(), PHOTO_MIME[Path(photo["file"]).suffix],
+                               photo["file"])
+    except Exception as e:
+        log.warning("Photo for message %s not sent, so the line goes without it: %s: %s", m["id"], type(e).__name__, e)
+        return None
+
+
+def _send_voice(m, lang: str) -> None:
+    """The same message as a voice note, for a karigar who finds reading hard. Its failure never fails the message."""
+    try:
+        path = voice.speak(m["body"], media_dir() / "speech", lang)
+        media_id = whatsapp.upload(path.read_bytes(), voice.MIME[path.suffix], path.name)
+        whatsapp.send_audio(m["phone"], media_id, voice=path.suffix == ".ogg")
+    except Exception as e:  # the text has gone; nothing here may stop the rest of the outbox
+        log.warning("Voice note for message %s not sent: %s: %s", m["id"], type(e).__name__, e)
+
+
 # --- the sweep: retries, recovery and daily housekeeping -----------------------------------------
+
+def recover() -> None:
+    """On start: a send cut off by a crash or restart may have reached WhatsApp; sending again risks a duplicate,
+    never a loss. Only on start, because while the server runs a message in 'sending' is in flight right now.
+    shortcut: assumes one server process (see db.connect)."""
+    conn = db.connect()
+    try:
+        conn.execute("UPDATE message SET status = 'pending' WHERE status = 'sending'")
+    finally:
+        conn.close()
+
 
 def sweep(now: datetime | None = None) -> dict:
     """Run every minute in the background and on start. Safe to run any number of times."""
@@ -307,9 +369,6 @@ def sweep(now: datetime | None = None) -> dict:
         stale = (now - timedelta(seconds=30)).isoformat(timespec="seconds")
         waiting = [r["id"] for r in conn.execute(
             "SELECT id FROM message WHERE direction = 'in' AND status = 'received' AND created_at < ? ORDER BY id", (stale,))]
-        stuck = (now - timedelta(minutes=2)).isoformat(timespec="seconds")
-        # A send interrupted by a crash may have reached WhatsApp; sending again risks a duplicate, never a loss.
-        conn.execute("UPDATE message SET status = 'pending' WHERE status = 'sending' AND created_at < ?", (stuck,))
         conn.execute("UPDATE message SET status = 'pending' WHERE status = 'retry'")
         housekeeping = _daily(conn, now)
     finally:
@@ -333,6 +392,11 @@ def _daily(conn, now: datetime) -> dict:
         for old in sorted(backups.glob("sonasetu-*.db"))[:-BACKUPS_KEPT]:
             old.unlink()
         done["backup"] = target.name
+        # Messages read aloud are kept only to save making them again; past 90 days they are made again if asked for.
+        spoken_cut = now.timestamp() - VOICE_KEEP_DAYS * 86400
+        for old in (media_dir() / "speech").glob("*"):
+            if old.stat().st_mtime < spoken_cut:
+                old.unlink(missing_ok=True)
     voice_cut = (now - timedelta(days=VOICE_KEEP_DAYS)).isoformat(timespec="seconds")
     old_notes = conn.execute("SELECT id, media FROM message WHERE media IS NOT NULL AND media NOT LIKE 'wa:%' "
                              "AND created_at < ?", (voice_cut,)).fetchall()
@@ -369,17 +433,20 @@ def scan(conn, today: date, jeweller_id: int | None = None, now: datetime | None
             continue
         if service.queue(conn, phone=j["phone"], karigar_id=j["karigar_id"], jeweller_id=j["jeweller_id"],
                          kind="reminder", body=messages.reminder(j["lang"], j, days, out),
-                         dedupe_key=f"remind:{j['id']}:{today}"):
+                         dedupe_key=f"remind:{j['id']}:{today}", lang=j["lang"]):
             counts["reminders"] += 1
         if days < 0 and service.silent_since(conn, j["karigar_id"], j["due_date"]) and service.queue(
                 conn, phone=j["jeweller_phone"], karigar_id=j["karigar_id"], jeweller_id=j["jeweller_id"],
                 kind="escalation", body=messages.escalation(j["karigar"], j, out),
-                dedupe_key=f"escalate:{j['id']}:{today}"):
+                dedupe_key=f"escalate:{j['id']}:{today}", lang="en"):
             counts["escalations"] += 1
     day_ago = ((now or utcnow()) - timedelta(days=1)).isoformat(timespec="seconds")
     resent: dict[int, int] = {}
     for r in conn.execute("""SELECT karigar_id, jeweller_id, lang FROM relationship WHERE ? IS NULL OR jeweller_id = ?
                              ORDER BY id""", (jeweller_id, jeweller_id)).fetchall():
+        if r["karigar_id"] not in resent:  # earlier runs today count too: the cap is per day, not per run
+            resent[r["karigar_id"]] = conn.execute("SELECT COUNT(*) FROM message WHERE karigar_id = ? AND dedupe_key LIKE ?",
+                                                   (r["karigar_id"], f"resend:%:{today}")).fetchone()[0]
         for item in service.feed(conn, r["karigar_id"], r["jeweller_id"]):
             if resent.get(r["karigar_id"], 0) >= RESENDS_PER_DAY:
                 break

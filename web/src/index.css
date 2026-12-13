@@ -1,0 +1,95 @@
+@import "@fontsource/hind/400.css";
+@import "@fontsource/hind/500.css";
+@import "@fontsource/hind/600.css";
+@import "@fontsource/hind/700.css";
+@import "@fontsource/rozha-one/400.css";
+@import "tailwindcss";
+
+/* The Shop Board: lacquered maroon, gold leaf for the figures that matter, porcelain ground. */
+@theme {
+  --color-maroon: #4a0e1a;
+  --color-maroon-deep: #3a0a14;
+  --color-maroon-lift: #6b1726;
+  --color-maroon-line: #6e2b37;
+  --color-leaf: #c9a14a;
+  --color-leaf-soft: #ecdcb8;
+  --color-on-maroon: #f1e4cf;
+  --color-on-maroon-mute: #d9bfa0;
+  --color-porcelain: #fbfaf7;
+  --color-card: #ffffff;
+  --color-shelf: #f4efe7;
+  --color-line: #e7ded2;
+  --color-track: #eee6da;
+  --color-ink: #1d1513;
+  --color-ink-mute: #6b5d56;
+  --color-heading: #2b0a11;
+  --color-wine: #8b1e2f;
+  --color-seal: #a8875a;
+  --color-vermilion: #b3261e;
+  --color-vermilion-wash: #fcebea;
+  --color-vermilion-line: #efc2be;
+  --color-confirm-wash: #f7efdc;
+
+  --font-sans: "Hind", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Rozha One", Georgia, serif;
+
+  --shadow-board: 0 14px 32px -16px rgb(58 10 20 / 0.6), 0 2px 6px -2px rgb(58 10 20 / 0.25);
+  --shadow-lift: 0 10px 24px -14px rgb(43 10 17 / 0.35);
+
+  --animate-stamp: stamp 420ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes stamp {
+  from { transform: scale(1.6); opacity: 0; filter: blur(2px); }
+  to { transform: scale(1); opacity: 1; filter: blur(0); }
+}
+
+@layer base {
+  html {
+    background: var(--color-porcelain);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-variant-numeric: tabular-nums;
+    -webkit-text-size-adjust: 100%;
+    accent-color: var(--color-maroon);
+    caret-color: var(--color-wine);
+    scrollbar-color: var(--color-seal) var(--color-shelf);
+  }
+  body { min-height: 100dvh; font-size: 1rem; line-height: 1.5; }
+  ::selection { background: var(--color-leaf-soft); color: var(--color-heading); }
+  :focus-visible { outline: 2px solid var(--color-wine); outline-offset: 2px; border-radius: 4px; }
+  a { text-underline-offset: 3px; text-decoration-thickness: 1px; }
+  h1, h2, h3 { text-wrap: balance; }
+  input, select, textarea, button { font: inherit; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: 1ms !important; transition-duration: 1ms !important; }
+  }
+}
+
+@layer components {
+  .figure { font-family: var(--font-display); font-weight: 400; line-height: 1.02; letter-spacing: 0.005em; }
+  .field {
+    width: 100%;
+    min-height: 3rem;
+    border: 1px solid var(--color-line);
+    background: var(--color-card);
+    border-radius: 10px;
+    padding: 0.6rem 0.85rem;
+    color: var(--color-ink);
+    transition: border-color 150ms ease-out, box-shadow 150ms ease-out;
+  }
+  .field::placeholder { color: #8d7f77; }
+  .field:hover { border-color: #d6c8b6; }
+  .field:focus { outline: none; border-color: var(--color-wine); box-shadow: 0 0 0 3px rgb(139 30 47 / 0.14); }
+  .field[aria-invalid="true"] { border-color: var(--color-vermilion); }
+  select.field { appearance: none; padding-right: 2.25rem;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%236b5d56' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
+    background-repeat: no-repeat; background-position: right 0.75rem center; }
+  .rule-list > * + * { border-top: 1px solid var(--color-line); }
+}
+
+@media print {
+  .no-print { display: none !important; }
+  html, body { background: #fff; }
+  @page { margin: 12mm; }
+}

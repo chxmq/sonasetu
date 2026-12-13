@@ -1,4 +1,5 @@
 """WhatsApp in and out, voice notes, the assistant and the deadline check, against fakes shaped like the real services."""
+import base64
 import hashlib
 import hmac
 import json
@@ -156,12 +157,14 @@ def test_delivery_updates_and_the_24_hour_window(conn, client, wa):
     rows = conn.execute("SELECT status, error FROM message WHERE kind = 'ledger' ORDER BY id").fetchall()
     assert rows[0]["status"] == "read"
     assert rows[1]["status"] == "failed" and "24 hours" in rows[1]["error"]
-    assert "WhatsApp: not delivered. Not delivered: the karigar has not messaged in 24 hours" in client_page(conn, client, f"/jobs/{job}")
+    delivery = client_view(conn, client, f"/api/orders/{job}")["delivery"]
+    assert delivery["entry:2"] == dict(status="failed", error="Not delivered: the karigar has not messaged in 24 hours")
+    assert delivery["entry:1"]["status"] == "read"
 
 
-def client_page(conn, client, path):
-    client.post("/login", data=dict(phone="9812345678", password="pw"))
-    return client.get(path).text
+def client_view(conn, client, path):
+    client.post("/api/login", json=dict(phone="9812345678", password="pw"))
+    return client.get(path).json()
 
 
 def test_a_send_that_whatsapp_refuses_is_marked_failed(conn, fake_net, monkeypatch):
@@ -194,8 +197,8 @@ def test_wrong_asks_for_the_reason_and_links_his_next_message(conn, client, wa):
     reason = conn.execute("SELECT kind, subject, subject_id, jeweller_id, body FROM message WHERE wamid = 'wamid.2'").fetchone()
     assert reason[:] == ("reason", "entry", entry, jeweller, "mujhe 40 gram mila tha")
     assert body_of(sent_to(wa)[-1]) == "धन्यवाद। Test Shop आपका मैसेज देखेंगे।"
-    page = client_page(conn, client, f"/jobs/{job}")
-    assert "He said:</small> mujhe 40 gram mila tha" in page
+    said = client_view(conn, client, f"/api/orders/{job}")["said"]
+    assert [m["text"] for m in said[f"entry:{entry}"]] == ["mujhe 40 gram mila tha"]
     # A second message is a question again, not a second reason
     post(client, incoming(text("mera hisaab", "wamid.3")))
     assert conn.execute("SELECT kind FROM message WHERE wamid = 'wamid.3'").fetchone()[0] == "text"
@@ -213,19 +216,26 @@ def test_a_reason_that_comes_too_late_is_treated_as_a_question(conn, client, wa)
 
 # --- voice notes ---------------------------------------------------------------------------------
 
-def test_voice_note_is_fetched_transcribed_and_answered_from_the_ledger(conn, client, wa, monkeypatch):
+def test_voice_note_is_fetched_transcribed_and_answered_from_the_ledger_in_text_and_voice(conn, client, wa, monkeypatch):
     monkeypatch.setenv("SARVAM_API_KEY", "s")
     wa.routes.update({"/media-1": {"url": "https://lookaside.example/media-1-file", "mime_type": "audio/ogg"},
                       "media-1-file": b"OggS fake audio",
-                      "api.sarvam.ai/speech-to-text": {"request_id": "r", "transcript": "मेरे पास कितना सोना है", "language_code": "hi-IN"}})
+                      "api.sarvam.ai/speech-to-text": {"request_id": "r", "transcript": "मेरे पास कितना सोना है", "language_code": "hi-IN"},
+                      "api.sarvam.ai/text-to-speech": {"request_id": "t", "audios": [base64.b64encode(b"OggS spoken").decode()]},
+                      "/123/media": {"id": "upload-1"}})
     jeweller, rel, job, _ = shop(conn, **REAL)
     service.add_entry(conn, jeweller, job, "issue", 24_360, 0, 9160, "declared")
     post(client, incoming(voice("media-1", "wamid.v1")))
     m = conn.execute("SELECT body, media, intent FROM message WHERE wamid = 'wamid.v1'").fetchone()
     assert m["body"] == "मेरे पास कितना सोना है" and m["media"].endswith(".ogg") and m["intent"] == "account::rules"
-    assert body_of(sent_to(wa)[-1]) == "Test Shop: आपके पास 22.314 ग्राम शुद्ध सोना है"
-    stt = next(c for c in wa.calls if "sarvam" in c.url)
+    answer, spoken = sent_to(wa)[-2:]
+    assert body_of(answer) == "Test Shop: आपके पास 22.314 ग्राम शुद्ध सोना है"
+    assert spoken["type"] == "audio" and spoken["audio"] == {"id": "upload-1", "voice": True}
+    stt = next(c for c in wa.calls if "speech-to-text" in c.url)
     assert stt.headers["api-subscription-key"] == "s" and b'name="model"\r\n\r\nsaaras:v4' in stt.data
+    tts = [c.json for c in wa.calls if "text-to-speech" in c.url]
+    assert tts[-1]["text"] == "Test Shop: आपके पास 22.314 ग्राम शुद्ध सोना है" and tts[-1]["language_code"] == "hi-IN"
+    assert b'name="type"\r\n\r\naudio/ogg' in next(c for c in wa.calls if c.url.endswith("/123/media")).data
 
 
 def test_without_voice_set_up_the_karigar_is_told_to_type(conn, client, wa):
@@ -245,6 +255,9 @@ def test_without_voice_set_up_the_karigar_is_told_to_type(conn, client, wa):
     ("kuch naya hai?", "pending", None), ("pending", "pending", None),
     ("haan sahi hai", "confirm_hint", None), ("galat", "confirm_hint", None), ("ok", "confirm_hint", None),
     ("namaste", "help", None), ("", "help", None), ("😀", "help", None),
+    ("ನನ್ನ ಬಳಿ ಎಷ್ಟು ಚಿನ್ನ ಇದೆ", "account", None), ("ನನ್ನ ಲೆಕ್ಕ ಹೇಳಿ", "account", None),
+    ("ಆರ್ಡರ್ 3 ಯಾವಾಗ?", "order", 3), ("ಆರ್ಡರ್ ನಂಬರ್ ೧೨", "order", 12), ("ಹೊಸದು ಏನಾದರೂ ಇದೆಯಾ?", "pending", None),
+    ("ಸರಿ", "confirm_hint", None), ("ನಮಸ್ಕಾರ", "help", None),
 ])
 def test_keyword_rules(said, intent, order):
     assert assistant.classify(said) == (intent, order, "rules")
@@ -324,8 +337,8 @@ def test_on_whatsapp_he_sees_every_jeweller(conn, client, wa):
 
 def test_a_shops_simulator_sees_only_its_own_figures(conn, client):
     other_rel = two_shops(conn, "5550000002")
-    client.post("/login", data=dict(phone="9800000009", password="pw2"))
-    client.post(f"/sim/{other_rel}/send", data=dict(text="hisaab"))
+    client.post("/api/login", json=dict(phone="9800000009", password="pw2"))
+    assert client.post(f"/api/sim/{other_rel}/send", data=dict(text="hisaab")).json() == {"ok": True}
     sim_reply = conn.execute("SELECT body FROM message WHERE channel = 'sim' AND direction = 'out' ORDER BY id DESC").fetchone()[0]
     assert "Other Shop" in sim_reply and "Test Shop" not in sim_reply
     assert "you hold" in sim_reply  # in the language Other Shop chose for him, English, not Test Shop's Hindi

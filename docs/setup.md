@@ -25,11 +25,12 @@ Each is optional. Without it, that part is switched off and the rest of SonaSetu
    delivers it the moment he writes again.
 9. So that held messages reach people who have not written recently, create one template:
    **WhatsApp Manager → Message templates → Create template**, category **Utility**, name `sonasetu_update`,
-   in two languages:
+   in three languages:
    - Hindi (`hi`): `SonaSetu पर {{1}} से जुड़ा एक नया अपडेट है। देखने के लिए नीचे दबाएँ।`
+   - Kannada (`kn`): `SonaSetu ನಲ್ಲಿ {{1}} ಅವರಿಂದ ಹೊಸ ಅಪ್‌ಡೇಟ್ ಇದೆ. ನೋಡಲು ಕೆಳಗೆ ಒತ್ತಿ.`
    - English (`en`): `You have a new update on SonaSetu about {{1}}. Tap below to see it.`
 
-   Add one **Quick reply** button: `देखें` in Hindi, `Show` in English. When Meta approves it, set
+   Add one **Quick reply** button: `देखें` in Hindi, `ನೋಡಿ` in Kannada, `Show` in English. When Meta approves it, set
    `WHATSAPP_TEMPLATE=sonasetu_update`. SonaSetu then sends it at most once a day to someone whose messages are
    waiting (`{{1}}` is the jeweller's name for a karigar, or the karigar's name for a jeweller's alert), and his
    tap delivers everything that was held.
@@ -43,6 +44,9 @@ In the app, give each karigar the same phone number he uses on WhatsApp.
 ## 2. Voice notes (Sarvam)
 
 Sign up at dashboard.sarvam.ai, create an API key, put it in `SARVAM_API_KEY`. New accounts get free credit.
+The one key does both directions: the karigar's voice notes to text (saaras:v4), and every message to him read
+aloud (bulbul:v3) and sent as a WhatsApp voice note after the text. Without the key, voice notes he sends get a
+"please type" reply and messages go as text only. On the demo phone, each message gets a Listen button.
 
 ## 3. Understanding questions (Lyzr, then Claude)
 
@@ -69,6 +73,7 @@ az webapp config appsettings set -g $RG -n $APP --settings SCM_DO_BUILD_DURING_D
   SEED_DEMO=1 SESSION_SECRET=$(openssl rand -hex 32) CRON_TOKEN=$(openssl rand -hex 24) DEMO_PASSWORD=<choose one>
 # then the keys from .env, the same way: WHATSAPP_TOKEN=... SARVAM_API_KEY=... and so on
 git archive --format zip -o /tmp/sonasetu.zip HEAD
+pnpm --dir web install && pnpm --dir web build && zip -qr /tmp/sonasetu.zip web/dist   # the built app is not in git
 az webapp deploy -g $RG -n $APP --src-path /tmp/sonasetu.zip --type zip
 curl https://$APP.azurewebsites.net/health
 ```

@@ -78,15 +78,20 @@ def test_the_karigars_message_for_a_gold_payment(conn):
         "SELECT body FROM message ORDER BY id DESC").fetchone()[0]
 
 
-def test_paying_in_parts_from_the_job_page(conn, client):
+def test_paying_in_parts_from_the_order_screen(conn, client):
     jeweller, rel, job, karigar, settlement = accepted(conn)
     login(client)
-    page = client.get(f"/jobs/{job}").text
-    assert "Still owed:" in page and "₹43,375.00 to Ravi" in page and "am=43375.00" in page
-    client.post(f"/settlements/{settlement}/payment", data=dict(mode="upi", ref="UTR9", amount="5000"))
+    order = client.get(f"/api/orders/{job}").json()
+    assert order["karigar"]["name"] == "Ravi" and "am=43375.00" in order["upi"]["link"]
+    assert (order["left"]["cash"], order["left"]["karigar_pays"]) == (43_375_00, False)  # still owed: Rs 43,375 to Ravi
+    r = client.post(f"/api/settlements/{settlement}/payment", json=dict(mode="upi", ref="UTR9", amount="5000"))
+    assert r.json() == {"job_id": job}
     service.ack(conn, karigar, "payment", last_payment(conn), "confirm")
-    page = client.get(f"/jobs/{job}").text
-    assert "₹5,000.00 by UPI, reference UTR9" in page and "₹38,375.00 to Ravi" in page and "am=38375.00" in page
+    order = client.get(f"/api/orders/{job}").json()
+    assert [(p["mode"], p["amount"], p["ref"], p["ack"]) for p in order["payments"]] == [("upi", 5_000_00, "UTR9", "confirm")]
+    assert order["left"]["cash"] == 38_375_00 and "am=38375.00" in order["upi"]["link"]
+    r = client.post(f"/api/settlements/{settlement}/payment", json=dict(mode="cash", amount="50000"))
+    assert r.status_code == 400 and "At most ₹38,375.00" in r.json()["error"]
 
 
 def test_an_older_database_is_brought_up_to_date_with_a_backup(tmp_path, monkeypatch):
@@ -104,6 +109,8 @@ def test_an_older_database_is_brought_up_to_date_with_a_backup(tmp_path, monkeyp
     assert service.status(conn, 1) == "payment_sent"
     with pytest.raises(sqlite3.DatabaseError, match="never changed"):
         conn.execute("UPDATE payment SET amount = 1")  # the append-only rule came back with the new table
+    conn.execute("UPDATE relationship SET lang = 'kn'")  # schema 5: Kannada is allowed, and the jobs still point home
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == [] and service.status(conn, 1) == "payment_sent"
     assert list((tmp_path / "backups").glob("before-schema-*.db"))
 
 

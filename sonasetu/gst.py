@@ -1,4 +1,4 @@
-"""Job-work paperwork for the jeweller's CA: a delivery challan for each lot of gold given, and a CSV of what
+"""Job-work records for the jeweller's CA: a delivery challan for each lot of gold given, and a CSV of what
 went out and came back. Prepared from the ledger; SonaSetu does not file anything or decide any tax position.
 
 Under CGST s.143 a registered jeweller may send gold to a job worker without tax on a delivery challan

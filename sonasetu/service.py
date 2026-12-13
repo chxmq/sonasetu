@@ -244,7 +244,8 @@ def summary(conn, job: sqlite3.Row) -> ledger.Summary:
 
 
 def add_entry(conn, jeweller_id: int, job_id: int, kind: str, gross_mg: int, stone_mg: int, touch_bp: int,
-              touch_method: str, pieces: int = 0, note: str | None = None) -> int:
+              touch_method: str, pieces: int = 0, note: str | None = None, photo: str | None = None) -> int:
+    """photo: the saved file of the jeweller's photo of the scale, sent to the karigar with the line."""
     job = _job(conn, jeweller_id, job_id)
     if status(conn, job_id) != "open":
         raise Refused("This job has a settlement. Cancel the settlement before adding lines.")
@@ -260,6 +261,8 @@ def add_entry(conn, jeweller_id: int, job_id: int, kind: str, gross_mg: int, sto
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (job_id, kind, gross_mg, stone_mg, touch_bp, touch_method, fine, pieces,
          text(note, "Note", 200, required=False), now())).lastrowid
+    if photo:
+        conn.execute("INSERT INTO photo (entry_id, file, created_at) VALUES (?, ?, ?)", (entry_id, photo, now()))
     notify(conn, "entry", entry_id)
     return entry_id
 
@@ -393,7 +396,8 @@ def ack(conn, karigar_id: int, subject: str, subject_id: int, action: str, note:
 
 _WHO = ", jw.name AS jeweller, r.lang, r.name AS karigar_name, k.phone AS karigar_phone, r.karigar_id, r.jeweller_id"
 _FEED = {
-    "entry": f"""SELECT x.*, j.title, j.wastage_bp, j.basis, j.labour_basis, j.labour_paise, j.due_date {_WHO}
+    "entry": f"""SELECT x.*, j.title, j.wastage_bp, j.basis, j.labour_basis, j.labour_paise, j.due_date,
+                        EXISTS (SELECT 1 FROM photo p WHERE p.entry_id = x.id) AS photo {_WHO}
                  FROM entry_all x """,
     "settlement": f"SELECT x.*, j.title {_WHO} FROM settlement_all x ",
     "payment": f"SELECT x.*, s.net_paise, s.shortfall_mg, s.earned_mg, s.job_id {_WHO} FROM payment_all x ",
@@ -419,7 +423,7 @@ def feed(conn, karigar_id: int, jeweller_id: int | None = None) -> list[dict]:
                               (karigar_id, jeweller_id, jeweller_id)):
             lang = row["lang"]  # each jeweller writes to him in the language that jeweller chose
             items.append(dict(at=row["created_at"], who="jeweller", subject=subject, id=row["id"], lang=lang,
-                              text=getattr(messages, subject)(lang, row),
+                              text=getattr(messages, subject)(lang, row), photo=subject == "entry" and bool(row["photo"]),
                               open=not row["void_at"] and not row["ack"],
                               voided=messages.voided(lang, row["void_reason"]) if row["void_at"] else None))
             if row["ack"]:
@@ -447,17 +451,18 @@ def balances(conn, karigar_id: int, jeweller_id: int | None = None) -> list[dict
 def queue(conn, *, phone: str, kind: str, body: str | None, channel: str = "whatsapp", direction: str = "out",
           karigar_id: int | None = None, jeweller_id: int | None = None, buttons: list | None = None,
           subject: str | None = None, subject_id: int | None = None, media: str | None = None,
-          wamid: str | None = None, dedupe_key: str | None = None) -> int | None:
-    """Write a message row. Returns None if one with the same dedupe_key exists (a reminder already sent today)."""
+          wamid: str | None = None, dedupe_key: str | None = None, lang: str | None = None) -> int | None:
+    """Write a message row. Returns None if one with the same dedupe_key exists (a reminder already sent today).
+    lang: the language body is written in, so the voice note reads it in that language."""
     if dedupe_key and conn.execute("SELECT 1 FROM message WHERE dedupe_key = ?", (dedupe_key,)).fetchone():
         return None
     status = "received" if direction == "in" else "pending" if channel == "whatsapp" else "shown"
     return conn.execute(
         """INSERT INTO message (phone, karigar_id, jeweller_id, channel, direction, kind, body, buttons, subject,
-                                subject_id, media, wamid, dedupe_key, status, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                subject_id, media, wamid, dedupe_key, status, created_at, lang)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (phone, karigar_id, jeweller_id, channel, direction, kind, body, json.dumps(buttons) if buttons else None,
-         subject, subject_id, media, wamid, dedupe_key, status, now())).lastrowid
+         subject, subject_id, media, wamid, dedupe_key, status, now(), lang)).lastrowid
 
 
 def ack_buttons(lang: str, subject: str, subject_id: int) -> list[list[str]]:
@@ -471,7 +476,7 @@ def notify(conn, subject: str, subject_id: int, prefix: str = "", dedupe_key: st
     return queue(conn, phone=row["karigar_phone"], karigar_id=row["karigar_id"], jeweller_id=row["jeweller_id"],
                  kind="ledger" if not prefix else "reminder", body=prefix + getattr(messages, subject)(row["lang"], row),
                  buttons=ack_buttons(row["lang"], subject, subject_id), subject=subject, subject_id=subject_id,
-                 dedupe_key=dedupe_key)
+                 dedupe_key=dedupe_key, lang=row["lang"])
 
 
 def notify_void(conn, subject: str, subject_id: int) -> None:
@@ -480,7 +485,7 @@ def notify_void(conn, subject: str, subject_id: int) -> None:
     original = getattr(messages, subject)(row["lang"], row).rsplit("\n", 1)[0]  # without "Is this correct?"
     queue(conn, phone=row["karigar_phone"], karigar_id=row["karigar_id"], jeweller_id=row["jeweller_id"],
           kind="ledger", body=messages.voided(row["lang"], row["void_reason"]) + "\n" + original,
-          subject=subject, subject_id=subject_id)
+          subject=subject, subject_id=subject_id, lang=row["lang"])
 
 
 def lang_for(conn, karigar_id: int, jeweller_id: int | None = None) -> str:
@@ -503,7 +508,8 @@ def change_due_date(conn, jeweller_id: int, job_id: int, due_date: date, reason:
     rel = conn.execute("""SELECT r.*, k.phone, jw.name AS jeweller FROM relationship r JOIN karigar k ON k.id = r.karigar_id
                           JOIN jeweller jw ON jw.id = r.jeweller_id WHERE r.id = ?""", (job["relationship_id"],)).fetchone()
     queue(conn, phone=rel["phone"], karigar_id=rel["karigar_id"], jeweller_id=jeweller_id, kind="ledger",
-          body=messages.due_changed(rel["lang"], dict(job, jeweller=rel["jeweller"]), due_date.isoformat(), reason))
+          body=messages.due_changed(rel["lang"], dict(job, jeweller=rel["jeweller"]), due_date.isoformat(), reason),
+          lang=rel["lang"])
 
 
 def last_heard(conn, karigar_id: int) -> datetime | None:
@@ -538,7 +544,7 @@ def karigar_job(conn, karigar_id: int, job_id: int, jeweller_id: int | None = No
 def sim_messages(conn, karigar_id: int, jeweller_id: int) -> list[dict]:
     """What the karigar's phone shows besides ledger rows: questions, answers, reminders and dispute reasons."""
     return [dict(at=m["created_at"], who="karigar" if m["direction"] == "in" else "bot", text=m["body"] or "",
-                 audio=m["id"] if m["media"] and not m["media"].startswith("wa:") else None)
+                 subject="message", id=m["id"], lang=m["lang"], audio=m["id"] if m["media"] and not m["media"].startswith("wa:") else None)
             for m in conn.execute("""SELECT * FROM message WHERE karigar_id = ? AND jeweller_id = ?
                                      AND kind NOT IN ('ledger', 'escalation', 'button') ORDER BY id""",
                                   (karigar_id, jeweller_id))]
@@ -546,7 +552,8 @@ def sim_messages(conn, karigar_id: int, jeweller_id: int) -> list[dict]:
 
 # --- what the jeweller's pages show --------------------------------------------------------------
 
-def dashboard(conn, jeweller_id: int, on: date) -> dict:
+def dashboard(conn, jeweller_id: int, on: date, include_done: bool = False) -> list[dict]:
+    """The shop's orders that have gold on them, with what the screens flag: late, gone quiet, near the year limit."""
     jobs = []
     # shortcut: one status() query per job; fold into the SQL if a shop ever has hundreds of open jobs.
     for j in conn.execute(
@@ -558,7 +565,7 @@ def dashboard(conn, jeweller_id: int, on: date) -> dict:
                JOIN entry_live e ON e.job_id = j.id
                WHERE r.jeweller_id = ? GROUP BY j.id ORDER BY j.due_date, j.id""", (jeweller_id,)).fetchall():
         st = status(conn, j["id"])
-        if st == "done":
+        if st == "done" and not include_done:
             continue
         days_to_due = (date.fromisoformat(j["due_date"]) - on).days
         days_out = (on - datetime.fromisoformat(j["first_issue"]).astimezone(IST).date()).days if j["first_issue"] else 0
@@ -571,14 +578,7 @@ def dashboard(conn, jeweller_id: int, on: date) -> dict:
         facts["attention"] = (facts["overdue"] or facts["near_job_work_limit"] or facts["due_after_occasion"]
                               or j["disputed"] > 0 or st.endswith("_disputed"))
         jobs.append(facts)
-    return dict(karigars=relationships(conn, jeweller_id), jobs=jobs)
-
-
-def karigar_view(conn, jeweller_id: int, rel_id: int) -> dict:
-    rel = relationship(conn, jeweller_id, rel_id)
-    jobs = [dict(j, status=status(conn, j["id"])) for j in
-            conn.execute("SELECT * FROM job_now WHERE relationship_id = ? ORDER BY id DESC", (rel_id,)).fetchall()]
-    return dict(rel=rel, held=exposure(conn, rel_id), jobs=jobs, last=jobs[0] if jobs else None)
+    return jobs
 
 
 def _talk(conn, job_id: int) -> tuple[dict, dict]:
@@ -605,14 +605,15 @@ def job_view(conn, jeweller_id: int, job_id: int) -> dict:
     return dict(
         delivery=delivery, reasons=reasons,
         job=job, rel=relationship(conn, jeweller_id, job["relationship_id"]), status=status(conn, job_id),
-        entries=conn.execute("SELECT * FROM entry_all WHERE job_id = ? ORDER BY id", (job_id,)).fetchall(),
+        entries=conn.execute("""SELECT e.*, EXISTS (SELECT 1 FROM photo p WHERE p.entry_id = e.id) AS photo
+                                FROM entry_all e WHERE job_id = ? ORDER BY id""", (job_id,)).fetchall(),
         rec=summary(conn, job), settlement=settlement,
         payments=conn.execute("SELECT * FROM payment_all WHERE settlement_id = ? ORDER BY id",
                               (settlement["id"],)).fetchall() if settlement else [],
         left=owed(conn, settlement) if settlement and settlement["ack"] == "confirm" else None)
 
 
-# --- job-work paperwork --------------------------------------------------------------------------
+# --- job-work records -----------------------------------------------------------------------------
 
 def challan(conn, jeweller_id: int, entry_id: int) -> dict:
     """Everything a delivery challan for one lot of gold given needs."""

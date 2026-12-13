@@ -6,7 +6,6 @@ requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.121",
     "uvicorn",
-    "jinja2",
     "python-multipart",
     "itsdangerous",
     "segno",

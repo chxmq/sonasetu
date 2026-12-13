@@ -1,6 +1,6 @@
 """What the karigar reads (and, later, hears). Every number comes from a ledger row and is written in digits.
 
-The Hindi is plain everyday Hindi, not checked with anyone in the trade yet.
+The Hindi is plain everyday Hindi and the Kannada plain everyday Kannada, neither checked with anyone in the trade yet.
 """
 from datetime import date
 
@@ -148,6 +148,80 @@ _T = {
         stopped="अब आपको SonaSetu से कोई मैसेज नहीं आएगा। फिर से पाने के लिए START लिखें।",
         started="आपको SonaSetu के मैसेज फिर से मिलेंगे।",
         due_changed="{jeweller} ने ऑर्डर #{job}, {title} की देने की तारीख बदलकर {date} कर दी है। कारण: {reason}",
+    ),
+    # Names and titles sit where Kannada needs no case ending on them ("ಆರ್ಡರ್ #12, title: ..."), so any name reads right.
+    "kn": dict(
+        issue="ಆರ್ಡರ್ #{job}, {title}: {jeweller} ನಿಮಗೆ ಚಿನ್ನ ಕೊಟ್ಟಿದ್ದಾರೆ.",
+        receipt="ಆರ್ಡರ್ #{job}, {title}: ತಯಾರಾದ ಕೆಲಸ {jeweller} ಅವರಿಗೆ ಸಿಕ್ಕಿದೆ.",
+        scrap="ಆರ್ಡರ್ #{job}, {title}: ಸ್ಕ್ರ್ಯಾಪ್ ಅಥವಾ ಉಳಿದ ಚಿನ್ನ {jeweller} ಅವರಿಗೆ ಸಿಕ್ಕಿದೆ.",
+        weight="ತೂಕ {gross} ಗ್ರಾಂ · ಟಚ್ {touch} ({method}) · ಶುದ್ಧ ಚಿನ್ನ {fine} ಗ್ರಾಂ",
+        stones="ಕಲ್ಲಿನ ತೂಕ {stone} ಗ್ರಾಂ",
+        pieces="{pieces} ಪೀಸ್",
+        terms="ಷರತ್ತುಗಳು: ವೇಸ್ಟೇಜ್ {wastage}% ({basis} ಶುದ್ಧ ಚಿನ್ನದ ಮೇಲೆ) · ಕೂಲಿ {labour} · ಕೊಡಬೇಕಾದ ದಿನಾಂಕ {due}",
+        ask="ಇದು ಸರಿಯೇ?",
+        basis=dict(issued="ಕೊಟ್ಟ", finished="ತಯಾರಾದ ಕೆಲಸದ"),
+        labour=dict(per_gram="ಗ್ರಾಂಗೆ ₹{rate}", per_piece="ಪೀಸ್‌ಗೆ ₹{rate}", fixed="ಇಡೀ ಕೆಲಸಕ್ಕೆ ₹{rate}"),
+        method=dict(declared="ಹೇಳಿದ್ದು, ಪರೀಕ್ಷಿಸಿಲ್ಲ", touchstone="ಒರೆಗಲ್ಲು", karat_meter="ಕ್ಯಾರೆಟ್ ಮೀಟರ್",
+                    xrf="XRF ಯಂತ್ರ", hallmark="ಹಾಲ್‌ಮಾರ್ಕ್ ಕೇಂದ್ರ", refiner="ರಿಫೈನರಿ ವರದಿ"),
+        settle_head="ಲೆಕ್ಕ: ಆರ್ಡರ್ #{job}, {title}",
+        settle_gold="ಕೊಟ್ಟ ಶುದ್ಧ ಚಿನ್ನ {issued} ಗ್ರಾಂ · ತಯಾರಾದ ಕೆಲಸದಲ್ಲಿ ವಾಪಸ್ {finished} ಗ್ರಾಂ · ಸ್ಕ್ರ್ಯಾಪ್‌ನಲ್ಲಿ ವಾಪಸ್ {scrap} ಗ್ರಾಂ",
+        settle_loss="ಒಪ್ಪಿದ ವೇಸ್ಟೇಜ್ {allowance} ಗ್ರಾಂ · ನಿಜವಾದ ಕೊರತೆ {loss} ಗ್ರಾಂ",
+        earned="ಕೊರತೆ ಒಪ್ಪಿದ ವೇಸ್ಟೇಜ್‌ಗಿಂತ {mg} ಗ್ರಾಂ ಕಡಿಮೆ ಇದೆ. ಈ ಚಿನ್ನ {jeweller} ಅವರಿಂದ ನಿಮಗೆ ಬರಬೇಕು.",
+        shortfall="ಕೊರತೆ ಒಪ್ಪಿದ ವೇಸ್ಟೇಜ್‌ಗಿಂತ {mg} ಗ್ರಾಂ ಹೆಚ್ಚು ಇದೆ. ಈ ಚಿನ್ನವನ್ನು ನೀವು ಕೊಡಬೇಕು.",
+        even="ಕೊರತೆ ಒಪ್ಪಿದ ವೇಸ್ಟೇಜ್‌ಗೆ ಸಮವಾಗಿದೆ. ಯಾವ ಚಿನ್ನವೂ ಬಾಕಿ ಇಲ್ಲ.",
+        labour_line="ಕೂಲಿ ₹{labour}",
+        bhav="ಬಾಕಿ ಚಿನ್ನವನ್ನು ಗ್ರಾಂಗೆ ₹{bhav} ದರದಲ್ಲಿ ಹಣಕ್ಕೆ ಬದಲಾಯಿಸಲಾಗಿದೆ.",
+        carry="ಬಾಕಿ ಚಿನ್ನ ನಿಮ್ಮ ಖಾತೆಯಲ್ಲಿ ಚಿನ್ನವಾಗಿಯೇ ಉಳಿಯುತ್ತದೆ.",
+        pay_you="{jeweller} ನಿಮಗೆ ₹{net} ಕೊಡುತ್ತಾರೆ.",
+        you_pay="ನೀವು {jeweller} ಅವರಿಗೆ ₹{net} ಕೊಡಬೇಕು.",
+        no_cash="ಯಾವ ಹಣವೂ ಬಾಕಿ ಇಲ್ಲ.",
+        settle_ask="ಈ ಲೆಕ್ಕ ನಿಮಗೆ ಒಪ್ಪಿಗೆಯೇ?",
+        paid_you="ಆರ್ಡರ್ #{job}: {jeweller} ಹೇಳುವಂತೆ ₹{amount} ನಿಮಗೆ {mode} ಮೂಲಕ ಕೊಡಲಾಗಿದೆ{ref}. ನಿಮಗೆ ಸಿಕ್ಕಿದೆಯೇ?",
+        you_paid="ಆರ್ಡರ್ #{job}: {jeweller} ಹೇಳುವಂತೆ ನಿಮ್ಮಿಂದ ₹{amount} {mode} ಮೂಲಕ ಸಿಕ್ಕಿದೆ{ref}. ಇದು ಸರಿಯೇ?",
+        mode=dict(upi="UPI", cash="ನಗದು"),
+        ref=" (ರೆಫರೆನ್ಸ್ {ref})",
+        gold_from_you="ಆರ್ಡರ್ #{job}: {jeweller} ಹೇಳುವಂತೆ ಬಾಕಿ ಚಿನ್ನದಲ್ಲಿ {gold} ಗ್ರಾಂ ಶುದ್ಧ ಚಿನ್ನ ನಿಮ್ಮಿಂದ ಸಿಕ್ಕಿದೆ. "
+                      "ಇದು ಸರಿಯೇ?",
+        gold_to_you="ಆರ್ಡರ್ #{job}: {jeweller} ಹೇಳುವಂತೆ ಬಾಕಿ ಚಿನ್ನದಲ್ಲಿ {gold} ಗ್ರಾಂ ಶುದ್ಧ ಚಿನ್ನ ನಿಮಗೆ ಕೊಡಲಾಗಿದೆ. "
+                    "ನಿಮಗೆ ಸಿಕ್ಕಿದೆಯೇ?",
+        confirm="ಸರಿ ಇದೆ",
+        dispute="ತಪ್ಪಿದೆ",
+        voided="ರದ್ದು ಮಾಡಲಾಗಿದೆ: {reason}",
+        hold="{jeweller}: ನಿಮ್ಮ ಬಳಿ {gold} ಗ್ರಾಂ ಶುದ್ಧ ಚಿನ್ನ ಇದೆ",
+        owed_gold="{jeweller}: ಅವರಿಂದ ನಿಮಗೆ {gold} ಗ್ರಾಂ ಶುದ್ಧ ಚಿನ್ನ ಬರಬೇಕು",
+        due_you="ನಿಮಗೆ ₹{due} ಬರಬೇಕು",
+        you_owe="ನೀವು ₹{due} ಕೊಡಬೇಕು",
+        recorded=dict(confirm="ದಾಖಲಿಸಲಾಗಿದೆ: ಸರಿ ಇದೆ. ಧನ್ಯವಾದಗಳು.",
+                      dispute="ದಾಖಲಿಸಲಾಗಿದೆ: ನಿಮ್ಮ ಪ್ರಕಾರ ಇದು ತಪ್ಪಿದೆ. {jeweller} ಇದನ್ನು ನೋಡುತ್ತಾರೆ."),
+        ask_reason="ದಾಖಲಿಸಲಾಗಿದೆ: ನಿಮ್ಮ ಪ್ರಕಾರ ಇದು ತಪ್ಪಿದೆ. ಏನು ತಪ್ಪಿದೆ? ವಾಯ್ಸ್ ನೋಟ್ ಅಥವಾ ಮೆಸೇಜ್ ಕಳುಹಿಸಿ, "
+                   "{jeweller} ಅದನ್ನು ನೋಡುತ್ತಾರೆ.",
+        reason_saved="ಧನ್ಯವಾದಗಳು. {jeweller} ನಿಮ್ಮ ಮೆಸೇಜ್ ನೋಡುತ್ತಾರೆ.",
+        not_open="ಇದಕ್ಕೆ ಈಗ ಉತ್ತರ ಕೊಡಲು ಆಗುವುದಿಲ್ಲ. ಇದು ರದ್ದಾಗಿರಬಹುದು ಅಥವಾ ಈಗಾಗಲೇ ಉತ್ತರ ಕೊಟ್ಟಿರಬಹುದು.",
+        due_when={0: "ಇಂದು", 1: "ನಾಳೆ"},
+        reminder_due="ನೆನಪಿಸುತ್ತಿದ್ದೇವೆ: ಆರ್ಡರ್ #{job}, {title} {when} ({date}) ಕೊಡಬೇಕು. ಇದಕ್ಕಾಗಿ ನಿಮ್ಮ ಬಳಿ {gold} ಗ್ರಾಂ "
+                     "ಶುದ್ಧ ಚಿನ್ನ ಇದೆ.",
+        reminder_overdue="ಆರ್ಡರ್ #{job}, {title} {date} ರಂದು ಕೊಡಬೇಕಿತ್ತು, {days} ಹಿಂದೆ. ಇದಕ್ಕಾಗಿ ನಿಮ್ಮ ಬಳಿ ಇನ್ನೂ {gold} ಗ್ರಾಂ "
+                         "ಶುದ್ಧ ಚಿನ್ನ ಇದೆ. ದಯವಿಟ್ಟು ಕೆಲಸ ಎಲ್ಲಿಗೆ ಬಂತು ಎಂದು {jeweller} ಅವರಿಗೆ ತಿಳಿಸಿ.",
+        days=("{n} ದಿನದ", "{n} ದಿನಗಳ"),
+        waiting="ನಿಮ್ಮ ಉತ್ತರಕ್ಕಾಗಿ ಕಾಯುತ್ತಿದೆ:",
+        order_status="ಆರ್ಡರ್ #{job}, {title} ({jeweller}): {status}. ಕೊಡಬೇಕಾದ ದಿನಾಂಕ {date}.",
+        order_gold=" ಇದಕ್ಕಾಗಿ ನಿಮ್ಮ ಬಳಿ {gold} ಗ್ರಾಂ ಶುದ್ಧ ಚಿನ್ನ ಇದೆ.",
+        status=dict(open="ಕೆಲಸ ನಡೆಯುತ್ತಿದೆ", settlement_sent="ಲೆಕ್ಕ ಕಳುಹಿಸಲಾಗಿದೆ, ನಿಮ್ಮ ಉತ್ತರಕ್ಕಾಗಿ ಕಾಯುತ್ತಿದೆ",
+                    settlement_disputed="ನೀವು ಲೆಕ್ಕವನ್ನು ಒಪ್ಪಿಲ್ಲ", to_pay="ಲೆಕ್ಕ ಒಪ್ಪಿದೆ, ಪಾವತಿ ಬಾಕಿ ಇದೆ",
+                    payment_sent="ಪಾವತಿ ದಾಖಲಾಗಿದೆ, ನಿಮ್ಮ ಉತ್ತರಕ್ಕಾಗಿ ಕಾಯುತ್ತಿದೆ",
+                    payment_disputed="ಪಾವತಿ ತಪ್ಪಿದೆ ಎಂದು ನೀವು ಹೇಳಿದ್ದೀರಿ", done="ಪೂರ್ಣಗೊಂಡಿದೆ"),
+        order_not_found="ನಿಮ್ಮ ಹೆಸರಿನಲ್ಲಿ ಆರ್ಡರ್ #{order} ಸಿಗಲಿಲ್ಲ.",
+        nothing_pending="ನಿಮ್ಮ ಉತ್ತರಕ್ಕಾಗಿ ಏನೂ ಬಾಕಿ ಇಲ್ಲ.",
+        tap_hint="ಯಾವುದೇ ಮೆಸೇಜ್‌ಗೆ ಉತ್ತರಿಸಲು ಅದರ ಕೆಳಗಿನ 'ಸರಿ ಇದೆ' ಅಥವಾ 'ತಪ್ಪಿದೆ' ಒತ್ತಿ.",
+        help="ನೀವು ಕೇಳಬಹುದು: ನನ್ನ ಬಳಿ ಎಷ್ಟು ಚಿನ್ನ ಇದೆ? ನನಗೆ ಏನು ಬಾಕಿ ಇದೆ? ಆರ್ಡರ್ 12 ಏನಾಯಿತು? "
+             "ಯಾವುದೇ ಮೆಸೇಜ್‌ಗೆ ಉತ್ತರಿಸಲು ಅದರ ಕೆಳಗಿನ 'ಸರಿ ಇದೆ' ಅಥವಾ 'ತಪ್ಪಿದೆ' ಒತ್ತಿ.",
+        no_voice="ಕ್ಷಮಿಸಿ, ಈಗ ವಾಯ್ಸ್ ನೋಟ್ ಕೆಲಸ ಮಾಡುತ್ತಿಲ್ಲ. ದಯವಿಟ್ಟು ಪ್ರಶ್ನೆಯನ್ನು ಬರೆದು ಕಳುಹಿಸಿ ಅಥವಾ ಬಟನ್ ಒತ್ತಿ.",
+        not_heard="ಕ್ಷಮಿಸಿ, ಧ್ವನಿ ಸ್ಪಷ್ಟವಾಗಿ ಕೇಳಿಸಲಿಲ್ಲ. ಮತ್ತೆ ಕಳುಹಿಸಿ ಅಥವಾ ಬರೆದು ಕಳುಹಿಸಿ.",
+        no_account="ಇಲ್ಲಿ ಇನ್ನೂ ನಿಮ್ಮ ಖಾತೆ ಇಲ್ಲ.",
+        notice="SonaSetu ಈ ಲೆಕ್ಕವನ್ನು ನಿಮಗೂ ನಿಮ್ಮ ಜ್ಯುವೆಲ್ಲರ್‌ಗೂ ಇಡುತ್ತದೆ. ಈ ಮೆಸೇಜ್‌ಗಳನ್ನು ನಿಲ್ಲಿಸಲು STOP ಎಂದು ಬರೆಯಿರಿ.",
+        stopped="ಇನ್ನು ಮುಂದೆ SonaSetu ನಿಂದ ಯಾವುದೇ ಮೆಸೇಜ್ ಬರುವುದಿಲ್ಲ. ಮತ್ತೆ ಪಡೆಯಲು START ಎಂದು ಬರೆಯಿರಿ.",
+        started="ನಿಮಗೆ SonaSetu ಮೆಸೇಜ್‌ಗಳು ಮತ್ತೆ ಬರುತ್ತವೆ.",
+        due_changed="ಆರ್ಡರ್ #{job}, {title}: {jeweller} ಕೊಡಬೇಕಾದ ದಿನಾಂಕವನ್ನು {date} ಗೆ ಬದಲಿಸಿದ್ದಾರೆ. ಕಾರಣ: {reason}",
     ),
 }
 

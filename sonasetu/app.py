@@ -1,5 +1,11 @@
-"""The web app: the jeweller's pages, the WhatsApp webhook, and a simulated phone for demo karigars."""
+"""The server: the JSON API behind the jeweller's app, the WhatsApp webhook, and the simulated phone for demo karigars.
+
+The app itself is the React build in web/dist, served from here so everything is one origin and one deploy.
+"""
 import asyncio
+import base64
+import binascii
+import dataclasses
 import hmac
 import json
 import logging
@@ -11,24 +17,24 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime
 from pathlib import Path
 from typing import Annotated
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import quote, urlencode
 
 import segno
-from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Request, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
-from markupsafe import Markup
+from pydantic import BaseModel
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import assistant, channel, db, gst, ledger, messages, seed, service, whatsapp
+from . import assistant, channel, db, gst, messages, seed, service, voice, whatsapp
 from .ledger import Refused, parse_g, parse_pct, parse_rupees
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("sonasetu")
 
 HERE = Path(__file__).parent
+DIST = HERE.parent / "web" / "dist"
 PROD = os.environ.get("SONASETU_ENV") == "prod"
 SECRET = os.environ.get("SESSION_SECRET")
 if PROD and not SECRET:
@@ -52,23 +58,23 @@ async def lifespan(_app):
     db.init()
     if os.environ.get("SEED_DEMO"):
         seed.main()  # loads the demo shop only into an empty database
+    channel.recover()
     task = asyncio.create_task(_sweeper())
     yield
     task.cancel()
 
 
-app = FastAPI(title="SonaSetu", lifespan=lifespan)
+app = FastAPI(title="SonaSetu", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 # Without SESSION_SECRET the key is new on every start, so restarting the server logs everyone out.
-# same_site=lax keeps the login cookie off form posts made from other sites.
+# same_site=lax keeps the login cookie off requests that other sites start.
 app.add_middleware(SessionMiddleware, secret_key=SECRET or secrets.token_hex(32), same_site="lax", https_only=PROD)
-app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "same-origin",
     "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
-                               "media-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+                               "media-src 'self' blob:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
 }
 
 
@@ -76,6 +82,8 @@ SECURITY_HEADERS = {
 async def guard(request: Request, call_next):
     """Refuse oversized requests before reading them, and send security headers with every response."""
     length = request.headers.get("content-length", "")
+    if request.method == "POST" and not length.isdecimal():
+        return PlainTextResponse("Length required", 411)  # a body sent in chunks states no size, so it could be any size
     if length.isdecimal() and int(length) > MAX_BODY:
         return PlainTextResponse("Request too large", 413)
     response = await call_next(request)
@@ -83,32 +91,6 @@ async def guard(request: Request, call_next):
     if PROD:
         response.headers["Strict-Transport-Security"] = "max-age=31536000"
     return response
-
-
-templates = Jinja2Templates(directory=HERE / "templates")
-templates.env.filters.update(
-    g=ledger.g, pct=ledger.pct, rupees=ledger.rupees, dmy=messages.dmy,
-    when=lambda ts: datetime.fromisoformat(ts).astimezone(service.IST).strftime("%d %b, %H:%M"),
-    when_full=lambda ts: datetime.fromisoformat(ts).astimezone(service.IST).strftime("%d-%m-%Y %H:%M"))
-templates.env.globals.update(
-    STATUS={"open": "With the karigar", "settlement_sent": "Settlement sent", "settlement_disputed": "Settlement disputed",
-            "to_pay": "Payment due", "payment_sent": "Payment awaiting confirmation",
-            "payment_disputed": "Payment disputed", "done": "Done"},
-    KIND={"issue": "Gold given", "receipt": "Finished work back", "scrap": "Scrap or unused gold back"},
-    WORK={"plain": "Plain", "studded": "Studded", "antique": "Antique", "repair": "Repair", "polish": "Polish"},
-    BASIS={"issued": "fine gold given", "finished": "fine gold in the finished pieces"},
-    LABOUR={"per_gram": "per gram", "per_piece": "per piece", "fixed": "for the whole job"},
-    METHOD={"declared": "declared, not tested", "touchstone": "touchstone", "karat_meter": "karat meter",
-            "xrf": "XRF machine", "hallmark": "hallmarking centre", "refiner": "refiner's report"},
-    PARTY={"karigar": "Karigar", "workshop": "Workshop"},
-    LANG={"hi": "Hindi", "en": "English"},
-    MODE={"upi": "UPI", "cash": "Cash"},
-    STATES=gst.STATES,
-    DELIVERY={"sent": "sent", "delivered": "delivered", "read": "read", "failed": "not delivered",
-              "held": "waiting for him to message (WhatsApp's 24-hour window)", "retry": "will try again",
-              "pending": "sending", "sending": "sending"},
-    is_demo=service.is_demo,
-)
 
 
 class NotLoggedIn(Exception):
@@ -144,28 +126,28 @@ def current(request: Request, conn: Conn) -> sqlite3.Row:
 Me = Annotated[sqlite3.Row, Depends(current)]
 
 
-def page(request: Request, name: str, me=None, **context):
-    return templates.TemplateResponse(request, name, {"me": me, "flash": request.session.pop("flash", None), **context})
+def _error(status: int, message: str) -> JSONResponse:
+    return JSONResponse({"error": message}, status)
 
 
-def to(path: str) -> RedirectResponse:
-    return RedirectResponse(path, 303)
-
-
-def back(request: Request, message: str) -> RedirectResponse:
-    """Return to the page the form was on, with the message shown at the top."""
-    request.session["flash"] = message
-    path = urlsplit(request.headers.get("referer", "")).path
-    # The path only, and never a '//host' one: a crafted Referer must not send anyone off-site.
-    safe = path.startswith("/") and not path.startswith("//") and path != request.url.path
-    return to(path if safe else "/")
-
-
-app.add_exception_handler(NotLoggedIn, lambda request, exc: to("/login"))
-app.add_exception_handler(Refused, lambda request, exc: back(request, str(exc)))
-app.add_exception_handler(RequestValidationError, lambda request, exc: back(request, "Fill in every required box."))
+app.add_exception_handler(NotLoggedIn, lambda request, exc: _error(401, "Log in to continue."))
+app.add_exception_handler(Refused, lambda request, exc: _error(400, str(exc)))
+app.add_exception_handler(RequestValidationError, lambda request, exc: _error(422, "Fill in every required box."))
 app.add_exception_handler(sqlite3.IntegrityError,
-                          lambda request, exc: back(request, "That was not accepted. Check the values and try again."))
+                          lambda request, exc: _error(400, "That was not accepted. Check the values and try again."))
+
+
+def plain(x):
+    """Database rows, dataclasses and the containers holding them, as JSON-ready values."""
+    if isinstance(x, sqlite3.Row):
+        return {k: x[k] for k in x.keys()}
+    if isinstance(x, dict):
+        return {k: plain(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [plain(v) for v in x]
+    if dataclasses.is_dataclass(x) and not isinstance(x, type):
+        return dataclasses.asdict(x)
+    return x
 
 
 def _date(text: str, what: str) -> date:
@@ -180,6 +162,8 @@ def _count(text: str) -> int:
         return 0
     if not text.strip().isdecimal():
         raise Refused("Pieces: enter a whole number")
+    if len(text.strip()) > 6:
+        raise Refused("Pieces: at most 999999")
     return int(text)
 
 
@@ -187,130 +171,201 @@ def _cap(text: str) -> int | None:
     return parse_g(text, "Gold limit") if text.strip() else None
 
 
+def _rate(text: str) -> int | None:
+    return parse_rupees(text, "Gold rate", lo=1) if text.strip() else None
+
+
 def _weighing(gross: str, stone: str, touch: str) -> tuple[int, int, int]:
     return parse_g(gross, "Gross weight"), parse_g(stone or "0", "Stone weight", lo=0), parse_pct(touch, "Touch", lo=1)
 
 
+# Amounts arrive as the text the jeweller typed ("24.360"), never as floats, and are parsed exactly here.
+
+class LoginIn(BaseModel):
+    phone: str
+    password: str
+
+
+class KarigarIn(BaseModel):
+    name: str
+    phone: str
+    lang: str
+    party_type: str
+    cap: str = ""
+    upi_vpa: str = ""
+
+
+class KarigarEdit(BaseModel):
+    name: str = ""
+    lang: str = ""
+    upi_vpa: str = ""
+    cap: str = ""
+    gstin: str = ""
+    address: str = ""
+    state_code: str = ""
+
+
+class ProfileIn(BaseModel):
+    upi_vpa: str = ""
+    gstin: str = ""
+    address: str = ""
+
+
+class Weighing(BaseModel):
+    gross: str
+    touch: str
+    touch_method: str
+    stone: str = ""
+    photo: str = ""  # the photo of the scale, as a data: URL
+
+
+def _photo(data_url: str) -> str | None:
+    """Save the photo of the scale and return its file name, or None if there is none.
+    shortcut: saved before the line is written, so a refused line leaves an unused file behind; harmless."""
+    if not data_url:
+        return None
+    head, _, data = data_url.partition(",")
+    try:
+        if not (head.startswith("data:image/") and head.endswith(";base64")):
+            raise ValueError
+        return channel.save_photo(base64.b64decode(data, validate=True))
+    except (ValueError, binascii.Error):
+        raise Refused("That is not a photo. Take one, or pick a JPEG or PNG.") from None
+
+
+class JobIn(Weighing):
+    title: str
+    work_type: str
+    target_touch: str
+    wastage: str
+    basis: str
+    labour_basis: str
+    labour: str
+    due_date: str
+    occasion_date: str = ""
+
+
+class EntryIn(Weighing):
+    kind: str
+    pieces: str = ""
+    note: str = ""
+
+
+class DueIn(BaseModel):
+    due_date: str
+    reason: str
+
+
+class ReasonIn(BaseModel):
+    reason: str
+
+
+class SettlementIn(BaseModel):
+    bhav: str = ""
+
+
+class PaymentIn(BaseModel):
+    mode: str
+    ref: str = ""
+    amount: str = ""
+
+
+class AckIn(BaseModel):
+    subject: str
+    subject_id: int
+    action: str
+
+
 # --- login ---------------------------------------------------------------------------------------
 
-@app.get("/login")
-def login_form(request: Request):
-    return page(request, "login.html")
-
-
 # shortcut: wrong-password counts live in memory, so they reset on restart and assume one server process.
-# Counted per phone and address, so a stranger guessing elsewhere cannot lock the shop owner out.
+# Counted per phone and address, so a stranger guessing elsewhere cannot lock the shop owner out. Also counted per
+# phone from every address, with a higher limit: behind a proxy the caller can write his own address, so that
+# count is what stops guessing without end. Its cost: 30 wrong tries lock the owner out too, for 15 minutes.
 FAILED_LOGINS: dict[str, list[float]] = {}
-LOCKOUT_SECONDS, LOCKOUT_TRIES = 15 * 60, 5
+LOCKOUT_SECONDS, LOCKOUT_TRIES, PHONE_TRIES = 15 * 60, 5, 30
 
 
-@app.post("/login")
-def login(request: Request, conn: Conn, phone: Annotated[str, Form()], password: Annotated[str, Form()]):
-    key = f"{request.client.host if request.client else ''}:{''.join(c for c in phone if c.isdigit())[-10:]}"
-    recent = [t for t in FAILED_LOGINS.get(key, []) if time.monotonic() - t < LOCKOUT_SECONDS]
-    if len(recent) >= LOCKOUT_TRIES:
+def _me(me: sqlite3.Row) -> dict:
+    return dict(plain(me), today=service.today().isoformat(), states=gst.STATES)
+
+
+@app.post("/api/login")
+def login(request: Request, conn: Conn, body: LoginIn):
+    phone = "".join(c for c in body.phone if c.isdigit())[-10:]
+    key, everywhere = f"{request.client.host if request.client else ''}:{phone}", f"*:{phone}"
+    clock = time.monotonic()
+    recent, anywhere = ([t for t in FAILED_LOGINS.get(k, []) if clock - t < LOCKOUT_SECONDS] for k in (key, everywhere))
+    if len(recent) >= LOCKOUT_TRIES or len(anywhere) >= PHONE_TRIES:
         raise Refused("Too many wrong passwords. Try again in 15 minutes.")
-    jid = service.login(conn, phone, password)
+    jid = service.login(conn, body.phone, body.password)
     if not jid:
-        FAILED_LOGINS[key] = recent + [time.monotonic()]
+        for k, tries in list(FAILED_LOGINS.items()):  # list(): other requests may change it meanwhile
+            if clock - tries[-1] >= LOCKOUT_SECONDS:
+                FAILED_LOGINS.pop(k, None)  # tries older than the lockout no longer count, so the list cannot grow without end
+        FAILED_LOGINS[key], FAILED_LOGINS[everywhere] = recent + [clock], anywhere + [clock]
         raise Refused("Wrong phone number or password")
     FAILED_LOGINS.pop(key, None)
     request.session.clear()
     request.session.update(jid=jid, epoch=conn.execute("SELECT session_epoch FROM jeweller WHERE id = ?", (jid,)).fetchone()[0])
-    return to("/")
+    return _me(_jeweller(conn, request.session))
 
 
-@app.post("/logout")
+@app.post("/api/logout")
 def logout(request: Request, conn: Conn):
     """Ends every open session for this shop, on every device."""
     if me := _jeweller(conn, request.session):
         with db.write(conn):
             conn.execute("UPDATE jeweller SET session_epoch = session_epoch + 1 WHERE id = ?", (me["id"],))
     request.session.clear()
-    return to("/login")
+    return {"ok": True}
 
 
-# --- the jeweller's pages ------------------------------------------------------------------------
-
-@app.get("/")
-def dashboard(request: Request, conn: Conn, me: Me):
-    return page(request, "dashboard.html", me, **service.dashboard(conn, me["id"], service.today()))
+@app.get("/api/me")
+def whoami(me: Me):
+    return _me(me)
 
 
-@app.post("/karigars")
-def add_karigar(conn: Conn, me: Me, name: Annotated[str, Form()], phone: Annotated[str, Form()],
-                lang: Annotated[str, Form()], party_type: Annotated[str, Form()],
-                cap: Annotated[str, Form()] = "", upi_vpa: Annotated[str, Form()] = ""):
-    with db.write(conn):
-        rel_id = service.add_karigar(conn, me["id"], name, phone, lang, party_type, _cap(cap), upi_vpa)
-    return to(f"/karigars/{rel_id}")
+# --- what the jeweller's screens show ------------------------------------------------------------
+
+def _left(conn, job_id: int) -> dict | None:
+    """What an accepted settlement still needs, or None before the karigar accepts one."""
+    s = conn.execute("SELECT * FROM settlement_live WHERE job_id = ?", (job_id,)).fetchone()
+    return service.owed(conn, s) if s and s["ack"] == "confirm" else None
 
 
-@app.get("/karigars/{rel_id}")
-def karigar(request: Request, rel_id: int, conn: Conn, me: Me):
-    return page(request, "karigar.html", me, **service.karigar_view(conn, me["id"], rel_id))
+def _orders(conn, me_id: int, include_done: bool) -> list[dict]:
+    jobs = service.dashboard(conn, me_id, service.today(), include_done)
+    return [dict(j, left=_left(conn, j["id"]) if j["status"] in ("to_pay", "payment_sent", "payment_disputed") else None)
+            for j in jobs]
 
 
-@app.post("/karigars/{rel_id}")
-def update_karigar(request: Request, rel_id: int, conn: Conn, me: Me, name: Annotated[str, Form()] = "",
-                   lang: Annotated[str, Form()] = "", upi_vpa: Annotated[str, Form()] = "",
-                   cap: Annotated[str, Form()] = "", gstin: Annotated[str, Form()] = "",
-                   address: Annotated[str, Form()] = "", state_code: Annotated[str, Form()] = ""):
-    with db.write(conn):
-        service.update_karigar(conn, me["id"], rel_id, _cap(cap), gstin, address, state_code,
-                               name=name or None, lang=lang or None, upi_vpa=upi_vpa)
-    request.session["flash"] = "Saved."
-    return to(f"/karigars/{rel_id}")
+def _karigars(conn, me_id: int, orders: list[dict]) -> list[dict]:
+    rows = []
+    for k in service.relationships(conn, me_id):
+        mine = [o for o in orders if o["relationship_id"] == k["id"]]
+        heard = service.last_heard(conn, k["karigar_id"])
+        rows.append(dict(k, open_orders=len(mine), late=sum(o["overdue"] for o in mine), silent=any(o["silent"] for o in mine),
+                         last_heard=heard.isoformat() if heard else None, demo=service.is_demo(k["phone"])))
+    return rows
 
 
-@app.get("/profile")
-def profile(request: Request, me: Me):
-    return page(request, "profile.html", me)
+@app.get("/api/home")
+def home(conn: Conn, me: Me):
+    orders = _orders(conn, me["id"], include_done=False)
+    karigars = _karigars(conn, me["id"], orders)
+    owe = [o["left"] for o in orders if o["left"]]
+    return dict(
+        today=service.today().isoformat(), orders=orders, karigars=karigars,
+        gold_out_mg=sum(k["held"] for k in karigars if k["held"] > 0),
+        late=sum(o["overdue"] for o in orders), late_mg=sum(o["out_mg"] for o in orders if o["overdue"]),
+        you_owe_paise=sum(left["cash"] for left in owe if not left["karigar_pays"] and left["cash"] > 0),
+        owed_to_you_paise=sum(left["cash"] for left in owe if left["karigar_pays"] and left["cash"] > 0))
 
 
-@app.post("/profile")
-def save_profile(request: Request, conn: Conn, me: Me, upi_vpa: Annotated[str, Form()] = "",
-                 gstin: Annotated[str, Form()] = "", address: Annotated[str, Form()] = ""):
-    with db.write(conn):
-        service.update_profile(conn, me["id"], upi_vpa, gstin, address)
-    request.session["flash"] = "Saved."
-    return to("/profile")
-
-
-def _rate(text: str) -> int | None:
-    return parse_rupees(text, "Gold rate", lo=1) if text.strip() else None
-
-
-@app.get("/entries/{entry_id}/challan")
-def challan(request: Request, entry_id: int, conn: Conn, me: Me, rate: str = ""):
-    data = service.challan(conn, me["id"], entry_id)
-    value = gst.value_paise(data["entry"]["fine_mg"], _rate(rate))
-    return page(request, "challan.html", me, rate=rate, value=value, copies=("Original for the job worker",
-                "Duplicate for the transporter", "Triplicate for the jeweller"), **data)
-
-
-@app.get("/exports/job-work.csv")
-def job_work_csv(conn: Conn, me: Me, start: str, end: str, rate: str = ""):
-    rows = service.job_work_rows(conn, me["id"], _date(start, "From"), _date(end, "To"))
-    return PlainTextResponse(gst.ca_csv(rows, _rate(rate)), media_type="text/csv", headers={
-        "Content-Disposition": f'attachment; filename="sonasetu-job-work-{start}-to-{end}.csv"'})
-
-
-@app.post("/karigars/{rel_id}/jobs")
-def new_job(rel_id: int, conn: Conn, me: Me,
-            title: Annotated[str, Form()], work_type: Annotated[str, Form()], target_touch: Annotated[str, Form()],
-            wastage: Annotated[str, Form()], basis: Annotated[str, Form()], labour_basis: Annotated[str, Form()],
-            labour: Annotated[str, Form()], due_date: Annotated[str, Form()], gross: Annotated[str, Form()],
-            touch: Annotated[str, Form()], touch_method: Annotated[str, Form()],
-            occasion_date: Annotated[str, Form()] = "", stone: Annotated[str, Form()] = ""):
-    """A job starts with its first lot of gold. If the lot is refused, the job is not created either."""
-    with db.write(conn):
-        job_id = service.create_job(
-            conn, me["id"], rel_id, title, work_type, parse_pct(target_touch, "Finished touch", lo=1),
-            parse_pct(wastage, "Wastage"), basis, labour_basis, parse_rupees(labour, "Labour"),
-            _date(due_date, "Due date"), _date(occasion_date, "Occasion date") if occasion_date else None)
-        service.add_entry(conn, me["id"], job_id, "issue", *_weighing(gross, stone, touch), touch_method)
-    return to(f"/jobs/{job_id}")
+@app.get("/api/orders")
+def orders(conn: Conn, me: Me):
+    return dict(today=service.today().isoformat(), orders=_orders(conn, me["id"], include_done=True))
 
 
 def _upi(view: dict, me: sqlite3.Row) -> dict | None:
@@ -325,68 +380,185 @@ def _upi(view: dict, me: sqlite3.Row) -> dict | None:
     link = "upi://pay?" + urlencode(
         {"pa": payee_vpa, "pn": payee, "am": f"{amount // 100}.{amount % 100:02d}", "cu": "INR",
          "tn": f"SonaSetu order {view['job']['id']}", "tr": f"SS{s['id']}"}, quote_via=quote)
-    return {"link": link, "qr": Markup(segno.make(link, error="m").svg_inline(scale=4))}
+    return {"link": link, "qr": segno.make(link, error="m").svg_data_uri(scale=4)}
 
 
-@app.get("/jobs/{job_id}")
-def job(request: Request, job_id: int, conn: Conn, me: Me):
-    view = service.job_view(conn, me["id"], job_id)
-    return page(request, "job.html", me, upi=_upi(view, me), numbers=service.challan_numbers(conn, me["id"]), **view)
+@app.get("/api/orders/{job_id}")
+def order(job_id: int, conn: Conn, me: Me):
+    v = service.job_view(conn, me["id"], job_id)
+    numbers = service.challan_numbers(conn, me["id"])
+    return dict(
+        today=service.today().isoformat(), status=v["status"], job=plain(v["job"]), karigar=plain(v["rel"]),
+        demo=service.is_demo(v["rel"]["phone"]),
+        entries=[dict(plain(e), challan=numbers.get(e["id"]) if e["kind"] == "issue" else None) for e in v["entries"]],
+        rec=plain(v["rec"]), settlement=plain(v["settlement"]), payments=plain(v["payments"]), left=v["left"],
+        upi=_upi(v, me),
+        due_changes=plain(conn.execute("SELECT due_date, reason, created_at FROM due_change WHERE job_id = ? ORDER BY id",
+                                       (job_id,)).fetchall()),
+        delivery={k: dict(status=m["status"], error=m["error"]) for k, m in v["delivery"].items()},
+        said={k: [dict(id=m["id"], text=m["body"] or "", audio=bool(m["media"]) and not m["media"].startswith("wa:"))
+                  for m in ms] for k, ms in v["reasons"].items()})
 
 
-@app.post("/jobs/{job_id}/entries")
-def add_entry(job_id: int, conn: Conn, me: Me, kind: Annotated[str, Form()], gross: Annotated[str, Form()],
-              touch: Annotated[str, Form()], touch_method: Annotated[str, Form()],
-              stone: Annotated[str, Form()] = "", pieces: Annotated[str, Form()] = "", note: Annotated[str, Form()] = ""):
+@app.get("/api/karigars")
+def karigars(conn: Conn, me: Me):
+    return dict(karigars=_karigars(conn, me["id"], _orders(conn, me["id"], include_done=False)))
+
+
+@app.post("/api/karigars")
+def add_karigar(conn: Conn, me: Me, body: KarigarIn):
     with db.write(conn):
-        service.add_entry(conn, me["id"], job_id, kind, *_weighing(gross, stone, touch), touch_method, _count(pieces), note)
-    return to(f"/jobs/{job_id}")
+        rel_id = service.add_karigar(conn, me["id"], body.name, body.phone, body.lang, body.party_type, _cap(body.cap),
+                                     body.upi_vpa)
+    return {"id": rel_id}
 
 
-@app.post("/jobs/{job_id}/due-date")
-def change_due_date(job_id: int, conn: Conn, me: Me, due_date: Annotated[str, Form()], reason: Annotated[str, Form()]):
+@app.get("/api/karigars/{rel_id}")
+def karigar(rel_id: int, conn: Conn, me: Me):
+    rel = service.relationship(conn, me["id"], rel_id)
+    open_orders = {o["id"]: o for o in _orders(conn, me["id"], include_done=False) if o["relationship_id"] == rel_id}
+    jobs = [dict(j, out_mg=service.summary(conn, j).out, overdue=open_orders.get(j["id"], {}).get("overdue", False))
+            for j in conn.execute("SELECT * FROM job_now WHERE relationship_id = ? ORDER BY id DESC", (rel_id,)).fetchall()]
+    for j in jobs:
+        j["status"] = service.status(conn, j["id"])
+    answers = dict(conn.execute(
+        """SELECT COALESCE(e.ack, 'waiting'), COUNT(*) FROM entry_live e JOIN job j ON j.id = e.job_id
+           WHERE j.relationship_id = ? GROUP BY 1""", (rel_id,)).fetchall())
+    heard = service.last_heard(conn, rel["karigar_id"])
+    return dict(karigar=dict(plain(rel), held=service.exposure(conn, rel_id), demo=service.is_demo(rel["phone"]),
+                             last_heard=heard.isoformat() if heard else None),
+                orders=jobs, today=service.today().isoformat(),
+                record=dict(orders=len(jobs), done=sum(j["status"] == "done" for j in jobs),
+                            late=sum(j["overdue"] for j in jobs), confirmed=answers.get("confirm", 0),
+                            disputed=answers.get("dispute", 0), waiting=answers.get("waiting", 0)))
+
+
+@app.post("/api/karigars/{rel_id}")
+def update_karigar(rel_id: int, conn: Conn, me: Me, body: KarigarEdit):
     with db.write(conn):
-        service.change_due_date(conn, me["id"], job_id, _date(due_date, "New due date"), reason)
-    return to(f"/jobs/{job_id}")
+        service.update_karigar(conn, me["id"], rel_id, _cap(body.cap), body.gstin, body.address, body.state_code,
+                               name=body.name or None, lang=body.lang or None, upi_vpa=body.upi_vpa)
+    return {"ok": True}
 
 
-@app.post("/entries/{entry_id}/void")
-def void_entry(entry_id: int, conn: Conn, me: Me, reason: Annotated[str, Form()]):
+@app.post("/api/profile")
+def save_profile(conn: Conn, me: Me, body: ProfileIn):
     with db.write(conn):
-        job_id = service.void_entry(conn, me["id"], entry_id, reason)
-    return to(f"/jobs/{job_id}")
+        service.update_profile(conn, me["id"], body.upi_vpa, body.gstin, body.address)
+    return _me(conn.execute("SELECT id, name, phone, upi_vpa, gstin, address FROM jeweller WHERE id = ?",
+                            (me["id"],)).fetchone())
 
 
-@app.post("/jobs/{job_id}/settlement")
-def propose_settlement(job_id: int, conn: Conn, me: Me, bhav: Annotated[str, Form()] = ""):
+# --- job-work records -----------------------------------------------------------------------------
+
+@app.get("/api/challans")
+def challans(conn: Conn, me: Me):
+    numbers = service.challan_numbers(conn, me["id"])
+    rows = conn.execute("""SELECT e.id, e.created_at, e.gross_mg, e.fine_mg, e.void_at, j.id AS job_id, j.title,
+                                  r.name AS karigar FROM entry_all e JOIN job j ON j.id = e.job_id
+                           JOIN relationship r ON r.id = j.relationship_id
+                           WHERE r.jeweller_id = ? AND e.kind = 'issue' ORDER BY e.id DESC""", (me["id"],)).fetchall()
+    return dict(challans=[dict(plain(r), number=numbers[r["id"]]) for r in rows], today=service.today().isoformat())
+
+
+@app.get("/api/entries/{entry_id}/challan")
+def challan(entry_id: int, conn: Conn, me: Me, rate: str = ""):
+    data = service.challan(conn, me["id"], entry_id)
+    shop = {k: data["shop"][k] for k in ("name", "phone", "gstin", "address")}  # never the password hash
+    return dict(plain({k: v for k, v in data.items() if k != "shop"}), shop=shop,
+                value=gst.value_paise(data["entry"]["fine_mg"], _rate(rate)))
+
+
+@app.get("/api/exports/job-work.csv")
+def job_work_csv(conn: Conn, me: Me, start: str, end: str, rate: str = ""):
+    rows = service.job_work_rows(conn, me["id"], _date(start, "From"), _date(end, "To"))
+    return PlainTextResponse(gst.ca_csv(rows, _rate(rate)), media_type="text/csv", headers={
+        "Content-Disposition": f'attachment; filename="sonasetu-job-work-{start}-to-{end}.csv"'})
+
+
+# --- writing to the ledger -----------------------------------------------------------------------
+
+@app.post("/api/karigars/{rel_id}/jobs")
+def new_job(rel_id: int, conn: Conn, me: Me, body: JobIn):
+    """A job starts with its first lot of gold. If the lot is refused, the job is not created either."""
+    photo = _photo(body.photo)
     with db.write(conn):
-        service.propose_settlement(conn, me["id"], job_id, parse_rupees(bhav, "Gold rate", lo=1) if bhav.strip() else None)
-    return to(f"/jobs/{job_id}")
+        job_id = service.create_job(
+            conn, me["id"], rel_id, body.title, body.work_type, parse_pct(body.target_touch, "Finished touch", lo=1),
+            parse_pct(body.wastage, "Wastage"), body.basis, body.labour_basis, parse_rupees(body.labour, "Labour"),
+            _date(body.due_date, "Due date"), _date(body.occasion_date, "Occasion date") if body.occasion_date else None)
+        service.add_entry(conn, me["id"], job_id, "issue", *_weighing(body.gross, body.stone, body.touch), body.touch_method,
+                          photo=photo)
+    return {"id": job_id}
 
 
-@app.post("/settlements/{settlement_id}/void")
-def void_settlement(settlement_id: int, conn: Conn, me: Me, reason: Annotated[str, Form()]):
+@app.post("/api/jobs/{job_id}/entries")
+def add_entry(job_id: int, conn: Conn, me: Me, body: EntryIn):
+    photo = _photo(body.photo)
     with db.write(conn):
-        job_id = service.void_settlement(conn, me["id"], settlement_id, reason)
-    return to(f"/jobs/{job_id}")
+        entry_id = service.add_entry(conn, me["id"], job_id, body.kind, *_weighing(body.gross, body.stone, body.touch),
+                                     body.touch_method, _count(body.pieces), body.note, photo)
+    return {"id": entry_id, "job_id": job_id}
 
 
-@app.post("/settlements/{settlement_id}/payment")
-def record_payment(settlement_id: int, conn: Conn, me: Me, mode: Annotated[str, Form()], ref: Annotated[str, Form()] = "",
-                   amount: Annotated[str, Form()] = ""):
-    parsed = None
-    if amount.strip():
-        parsed = parse_g(amount, "Gold") if mode == "gold" else parse_rupees(amount, "Amount", lo=1)
+@app.get("/api/entries/{entry_id}/photo")
+def photo(entry_id: int, conn: Conn, me: Me):
+    """The photo of the scale for one line, only for the shop that wrote it."""
+    p = conn.execute("""SELECT p.file FROM photo p JOIN entry e ON e.id = p.entry_id JOIN job j ON j.id = e.job_id
+                        JOIN relationship r ON r.id = j.relationship_id WHERE p.entry_id = ? AND r.jeweller_id = ?""",
+                     (entry_id, me["id"])).fetchone()
+    if not p:
+        raise Refused("Photo not found")
+    return FileResponse(channel.media_dir() / p["file"])
+
+
+@app.post("/api/jobs/{job_id}/due-date")
+def change_due_date(job_id: int, conn: Conn, me: Me, body: DueIn):
     with db.write(conn):
-        job_id = service.record_payment(conn, me["id"], settlement_id, mode, ref, parsed)
-    return to(f"/jobs/{job_id}")
+        service.change_due_date(conn, me["id"], job_id, _date(body.due_date, "New due date"), body.reason)
+    return {"job_id": job_id}
 
 
-@app.post("/payments/{payment_id}/void")
-def void_payment(payment_id: int, conn: Conn, me: Me, reason: Annotated[str, Form()]):
+@app.post("/api/entries/{entry_id}/void")
+def void_entry(entry_id: int, conn: Conn, me: Me, body: ReasonIn):
     with db.write(conn):
-        job_id = service.void_payment(conn, me["id"], payment_id, reason)
-    return to(f"/jobs/{job_id}")
+        return {"job_id": service.void_entry(conn, me["id"], entry_id, body.reason)}
+
+
+@app.post("/api/jobs/{job_id}/settlement")
+def propose_settlement(job_id: int, conn: Conn, me: Me, body: SettlementIn):
+    with db.write(conn):
+        settlement_id = service.propose_settlement(conn, me["id"], job_id, _rate(body.bhav))
+    return {"id": settlement_id, "job_id": job_id}
+
+
+@app.post("/api/settlements/{settlement_id}/void")
+def void_settlement(settlement_id: int, conn: Conn, me: Me, body: ReasonIn):
+    with db.write(conn):
+        return {"job_id": service.void_settlement(conn, me["id"], settlement_id, body.reason)}
+
+
+@app.post("/api/settlements/{settlement_id}/payment")
+def record_payment(settlement_id: int, conn: Conn, me: Me, body: PaymentIn):
+    amount = None
+    if body.amount.strip():
+        amount = parse_g(body.amount, "Gold") if body.mode == "gold" else parse_rupees(body.amount, "Amount", lo=1)
+    with db.write(conn):
+        return {"job_id": service.record_payment(conn, me["id"], settlement_id, body.mode, body.ref, amount)}
+
+
+@app.post("/api/payments/{payment_id}/void")
+def void_payment(payment_id: int, conn: Conn, me: Me, body: ReasonIn):
+    with db.write(conn):
+        return {"job_id": service.void_payment(conn, me["id"], payment_id, body.reason)}
+
+
+@app.post("/api/reminders")
+def run_reminders(conn: Conn, me: Me):
+    """The demo's 'run the reminder check now'. Each reminder goes out at most once a day."""
+    with db.write(conn):
+        counts = channel.scan(conn, service.today(), me["id"])
+    return dict(counts, whatsapp_on=whatsapp.configured())  # so the screen never says "sent" when nothing can be
 
 
 # --- the simulated phone, for demo karigars only -------------------------------------------------
@@ -417,32 +589,27 @@ def _sim_receive(jid: int, rel: sqlite3.Row, **message) -> int:
         conn.close()
 
 
-@app.get("/sim")
-def sim_home(request: Request, conn: Conn, me: Me):
-    rels = service.relationships(conn, me["id"])
-    return to(f"/sim/{rels[0]['id']}") if rels else page(request, "sim.html", me, rels=[], rel=None)
-
-
-@app.get("/sim/{rel_id}")
-def sim(request: Request, rel_id: int, conn: Conn, me: Me):
+@app.get("/api/sim/{rel_id}")
+def sim(rel_id: int, conn: Conn, me: Me):
     rel = service.relationship(conn, me["id"], rel_id)
     feed = service.feed(conn, rel["karigar_id"], me["id"]) + service.sim_messages(conn, rel["karigar_id"], me["id"])
-    return page(request, "sim.html", me, rels=service.relationships(conn, me["id"]), rel=rel,
-                feed=sorted(feed, key=lambda m: m["at"]), buttons=messages.buttons(rel["lang"]),
-                demo=service.is_demo(rel["phone"]), whatsapp_on=whatsapp.configured(),
-                assistant=" then ".join(name.capitalize() for name, _, ready in assistant.BACKENDS if ready()) or "keyword rules",
-                balance=[messages.balance(rel["lang"], **b) for b in service.balances(conn, rel["karigar_id"], me["id"])])
+    latest = conn.execute("SELECT MAX(id) FROM job WHERE relationship_id = ?", (rel_id,)).fetchone()[0]
+    return dict(
+        karigar=dict(id=rel["id"], name=rel["name"], lang=rel["lang"], phone=rel["phone"], latest_order=latest),
+        feed=sorted(feed, key=lambda m: m["at"]), buttons=messages.buttons(rel["lang"]),
+        demo=service.is_demo(rel["phone"]), whatsapp_on=whatsapp.configured(), voice_on=voice.configured(),
+        assistant=" then ".join(name.capitalize() for name, _, ready in assistant.BACKENDS if ready()) or "keyword rules",
+        balance=[messages.balance(rel["lang"], **b) for b in service.balances(conn, rel["karigar_id"], me["id"])])
 
 
-@app.post("/sim/{rel_id}/ack")
-def sim_ack(request: Request, rel_id: int, subject: Annotated[str, Form()], subject_id: Annotated[int, Form()],
-            action: Annotated[str, Form()]):
+@app.post("/api/sim/{rel_id}/ack")
+def sim_ack(request: Request, rel_id: int, body: AckIn):
     jid, rel = _sim_rel(request, rel_id)
-    channel.process([_sim_receive(jid, rel, kind="button", body=f"ack:{subject}:{subject_id}:{action}")])
-    return to(f"/sim/{rel_id}")
+    channel.process([_sim_receive(jid, rel, kind="button", body=f"ack:{body.subject}:{body.subject_id}:{body.action}")])
+    return {"ok": True}
 
 
-@app.post("/sim/{rel_id}/send")
+@app.post("/api/sim/{rel_id}/send")
 def sim_send(request: Request, rel_id: int, text: Annotated[str, Form()] = "",
              audio: Annotated[UploadFile | None, File()] = None):
     jid, rel = _sim_rel(request, rel_id)
@@ -452,10 +619,24 @@ def sim_send(request: Request, rel_id: int, text: Annotated[str, Form()] = "",
     else:
         message_id = _sim_receive(jid, rel, kind="text", body=service.text(text, "Message", 500))
     channel.process([message_id])
-    return to(f"/sim/{rel_id}")
+    return {"ok": True}
 
 
-@app.get("/media/{message_id}")
+@app.get("/api/sim/{rel_id}/speech")
+def sim_speech(rel_id: int, conn: Conn, me: Me, subject: str, id: int):
+    """A message on the demo phone read aloud: the voice note WhatsApp would send with it."""
+    rel = service.relationship(conn, me["id"], rel_id)
+    feed = service.feed(conn, rel["karigar_id"], me["id"]) + service.sim_messages(conn, rel["karigar_id"], me["id"])
+    said = next((m for m in feed if m["who"] != "karigar" and m.get("subject") == subject and m.get("id") == id), None)
+    if not said or not said["text"]:
+        raise Refused("Message not found")
+    try:
+        return FileResponse(voice.speak(said["text"], channel.media_dir() / "speech", said["lang"] or rel["lang"]))
+    except voice.Unavailable as e:
+        raise Refused(f"Could not make the voice note: {e}") from None
+
+
+@app.get("/api/media/{message_id}")
 def media(message_id: int, conn: Conn, me: Me):
     """A karigar's voice note, only for the jeweller it concerns."""
     m = conn.execute("SELECT media FROM message WHERE id = ? AND jeweller_id = ?", (message_id, me["id"])).fetchone()
@@ -464,20 +645,7 @@ def media(message_id: int, conn: Conn, me: Me):
     return FileResponse(channel.media_dir() / m["media"])
 
 
-# --- reminders, WhatsApp, health -----------------------------------------------------------------
-
-@app.post("/reminders")
-def run_reminders(request: Request, conn: Conn, me: Me):
-    with db.write(conn):
-        counts = channel.scan(conn, service.today(), me["id"])
-
-    def n(count: int, thing: str) -> str:
-        return f"{count} {thing}{'' if count == 1 else 's'}"
-    request.session["flash"] = (f"Reminder check done: {n(counts['reminders'], 'reminder')} and "
-                                f"{n(counts['resent'], 'unanswered message')} sent to karigars, "
-                                f"{n(counts['escalations'], 'alert')} to you. Each goes out at most once a day.")
-    return to("/")
-
+# --- the scheduler, WhatsApp, health -------------------------------------------------------------
 
 @app.post("/tasks/deadline-scan")
 def deadline_scan(request: Request, conn: Conn):
@@ -515,7 +683,7 @@ def _store_webhook(inbound: list[dict], statuses: list[dict]) -> list[int]:
 async def webhook(request: Request, background: BackgroundTasks):
     """Store what WhatsApp sent and reply 200 at once. Answers are worked out in the background; anything that
     fails there stays stored and is retried by the sweep, so Meta never needs to send it again."""
-    body = await request.body()  # at most MAX_BODY, enforced by the guard middleware
+    body = await request.body()  # at most MAX_BODY: the guard middleware refuses anything larger or of unstated size
     if not whatsapp.verify_signature(body, request.headers.get("x-hub-signature-256")):
         return PlainTextResponse("bad signature", 403)
     try:
@@ -532,3 +700,23 @@ async def webhook(request: Request, background: BackgroundTasks):
 def health(conn: Conn):
     conn.execute("SELECT 1 FROM jeweller LIMIT 1")
     return {"ok": True}
+
+
+# --- the app itself ------------------------------------------------------------------------------
+# Registered last: every path the API does not claim gets the React app, which routes on the client.
+
+if (DIST / "assets").is_dir():
+    app.mount("/assets", StaticFiles(directory=DIST / "assets"), name="assets")
+
+
+@app.get("/{path:path}", include_in_schema=False)
+def spa(path: str):
+    if path.startswith(("api/", "tasks/", "webhook/")):
+        raise HTTPException(404)
+    file = (DIST / path).resolve()
+    if path and file.is_file() and DIST.resolve() in file.parents:
+        return FileResponse(file)
+    index = DIST / "index.html"
+    if not index.is_file():
+        return PlainTextResponse("The app is not built yet. Run: pnpm --dir web install && pnpm --dir web build", 503)
+    return FileResponse(index, headers={"Cache-Control": "no-cache"})

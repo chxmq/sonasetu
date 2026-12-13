@@ -100,15 +100,17 @@ def classify(text: str) -> tuple[str, int | None, str]:
 
 
 _DIGITS = str.maketrans("०१२३४५६७८९০১২৩৪৫৬৭৮৯೦೧೨೩೪೫೬೭೮೯", "0123456789" * 3)
-_ORDER = re.compile(r"(?:order|ordr|ऑर्डर|आर्डर|ऑडर|ಆರ್ಡರ್|অর্ডার|#)\s*(?:no\.?|number|नंबर|नम्बर)?\s*#?\s*(\d{1,7})")
+_ORDER = re.compile(r"(?:order|ordr|ऑर्डर|आर्डर|ऑडर|ಆರ್ಡರ್|ಆರ್ಡರ|অর্ডার|#)\s*(?:no\.?|number|नंबर|नम्बर|ನಂಬರ್)?\s*#?\s*(\d{1,7})")
 _WORDS = {
-    "pending": ("pending", "new", "naya", "nayi", "waiting", "confirm", "पेंडिंग", "नया", "नई", "इंतज़ार", "कन्फर्म"),
+    "pending": ("pending", "new", "naya", "nayi", "waiting", "confirm", "पेंडिंग", "नया", "नई", "इंतज़ार", "कन्फर्म",
+                "ಹೊಸ", "ಹೊಸದು", "ಪೆಂಡಿಂಗ್", "ಕನ್ಫರ್ಮ್"),
     "account": ("sona", "sone", "gold", "kitna", "kitni", "baki", "baaki", "bakaya", "hisab", "hisaab", "balance",
                 "paisa", "paise", "payment", "rupay", "rupaye", "due", "owe", "सोना", "सोने", "गोल्ड", "कितना",
                 "कितनी", "बाकी", "बाक़ी", "बकाया", "हिसाब", "बैलेंस", "पैसा", "पैसे", "भुगतान", "पेमेंट", "ಚಿನ್ನ",
-                "ಬಾಕಿ", "ಹಣ", "সোনা", "বাকি", "টাকা"),
+                "ಬಂಗಾರ", "ಬಾಕಿ", "ಹಣ", "ಎಷ್ಟು", "ಲೆಕ್ಕ", "ದುಡ್ಡು", "ಪೇಮೆಂಟ್", "সোনা", "বাকি", "টাকা"),
     "confirm_hint": ("haan", "han", "ha", "yes", "ok", "okay", "sahi", "theek", "thik", "galat", "no", "nahi", "wrong",
-                     "हाँ", "हां", "सही", "ठीक", "गलत", "ग़लत", "नहीं", "ಹೌದು", "ಸರಿ", "হ্যাঁ", "ঠিক", "ভুল"),
+                     "हाँ", "हां", "सही", "ठीक", "गलत", "ग़लत", "नहीं", "ಹೌದು", "ಸರಿ", "ತಪ್ಪು", "ತಪ್ಪಿದೆ", "ಇಲ್ಲ", "হ্যাঁ",
+                     "ঠিক", "ভুল"),
 }
 
 
@@ -144,5 +146,5 @@ def answer(conn, karigar_id: int, lang: str, intent: str, order: int | None, sco
             return replies + [dict(body=messages.text(lang, "nothing_pending"))]
         # shortcut: re-sends at most 5 open items; a karigar with more sees the rest after answering these.
         return replies + [dict(body=m["text"], buttons=service.ack_buttons(m["lang"], m["subject"], m["id"]),
-                               subject=m["subject"], subject_id=m["id"]) for m in waiting[:5]]
+                               subject=m["subject"], subject_id=m["id"], lang=m["lang"]) for m in waiting[:5]]
     return [dict(body=messages.text(lang, "help"))]

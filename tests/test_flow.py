@@ -148,73 +148,82 @@ def test_ledger_rows_cannot_be_changed_or_deleted(conn):
 def test_dashboard_flags_overdue_work_and_silence(conn):
     jeweller, rel, job, karigar = shop(conn, due=TODAY - timedelta(days=3), occasion=TODAY - timedelta(days=5))
     service.add_entry(conn, jeweller, job, "issue", 50_000, 0, 9990, "declared")
-    (row,) = service.dashboard(conn, jeweller, TODAY)["jobs"]
+    (row,) = service.dashboard(conn, jeweller, TODAY)
     assert (row["overdue"], row["days_to_due"], row["unanswered"], row["out_mg"]) == (True, -3, 1, 49_950)
     assert row["due_after_occasion"] and row["attention"]
-    assert not service.dashboard(conn, jeweller, TODAY - timedelta(days=10))["jobs"][0]["overdue"]
-    assert service.dashboard(conn, jeweller, TODAY + timedelta(days=340))["jobs"][0]["near_job_work_limit"]
+    assert not service.dashboard(conn, jeweller, TODAY - timedelta(days=10))[0]["overdue"]
+    assert service.dashboard(conn, jeweller, TODAY + timedelta(days=340))[0]["near_job_work_limit"]
 
 
-# --- through the web pages -----------------------------------------------------------------------
+# --- through the API ------------------------------------------------------------------------------
 
-def test_pages_need_a_login(conn, client):
+def test_the_api_needs_a_login(conn, client):
     shop(conn)
-    assert client.get("/").headers["location"] == "/login"
-    client.post("/login", data=dict(phone="5550000001", password="wrong"))
-    assert client.get("/").headers["location"] == "/login"
-    assert "Wrong phone number or password" in client.get("/login").text
+    assert client.get("/api/home").status_code == 401
+    r = client.post("/api/login", json=dict(phone="5550000001", password="wrong"))
+    assert r.status_code == 400 and r.json()["error"] == "Wrong phone number or password"
+    assert client.get("/api/home").status_code == 401
 
 
-def test_one_job_through_the_web_pages(conn, client):
+def test_one_job_through_the_api(conn, client):
     jeweller, rel, _, _ = shop(conn)
-    client.post("/login", data=dict(phone="5550000001", password="pw"))
-    assert "Ravi" in client.get("/").text
+    assert client.post("/api/login", json=dict(phone="5550000001", password="pw")).json()["name"] == "Test Shop"
+    assert [k["name"] for k in client.get("/api/home").json()["karigars"]] == ["Ravi"]
 
     terms = dict(title="Bangles", work_type="plain", target_touch="91.6", wastage="2.5", basis="finished",
                  labour_basis="per_piece", labour="1200", due_date="2026-12-09", touch_method="declared")
     # A first lot above the limit is refused, and the job is not created either.
-    client.post(f"/karigars/{rel}/jobs", data=dict(terms, gross="200", touch="99.9"))
+    r = client.post(f"/api/karigars/{rel}/jobs", json=dict(terms, gross="200", touch="99.9"))
+    assert r.status_code == 400 and "above your limit" in r.json()["error"]
     assert conn.execute("SELECT COUNT(*) FROM job").fetchone()[0] == 1
-    assert "above your limit" in client.get(f"/karigars/{rel}").text
-    # A form with a required box left empty is refused with a message, not an error page.
-    client.post(f"/karigars/{rel}/jobs", data=dict(terms, gross="", touch="99.9"))
-    assert "Fill in every required box" in client.get(f"/karigars/{rel}").text
+    # A required box left out is refused with a message, not an error page; left empty, it is checked like any value.
+    r = client.post(f"/api/karigars/{rel}/jobs", json=dict(terms, touch="99.9"))
+    assert r.status_code == 422 and r.json() == {"error": "Fill in every required box."}
+    r = client.post(f"/api/karigars/{rel}/jobs", json=dict(terms, gross="", touch="99.9"))
+    assert r.status_code == 400 and r.json()["error"] == "Gross weight: enter a number"
+    assert conn.execute("SELECT COUNT(*) FROM job").fetchone()[0] == 1
 
-    r = client.post(f"/karigars/{rel}/jobs", data=dict(terms, gross="80", touch="99.9"))
-    job = int(r.headers["location"].rsplit("/", 1)[1])
-    assert "Awaiting reply" in client.get(f"/jobs/{job}").text
+    job = client.post(f"/api/karigars/{rel}/jobs", json=dict(terms, gross="80", touch="99.9")).json()["id"]
+    order = client.get(f"/api/orders/{job}").json()
+    assert [(e["kind"], e["gross_mg"], e["ack"]) for e in order["entries"]] == [("issue", 80_000, None)]  # awaiting reply
 
     def answer_everything():
         for subject in db.CONFIRMABLE:
             for (sid,) in conn.execute(f"SELECT id FROM {subject}_live WHERE ack IS NULL").fetchall():
-                client.post(f"/sim/{rel}/ack", data=dict(subject=subject, subject_id=sid, action="confirm"))
+                r = client.post(f"/api/sim/{rel}/ack", json=dict(subject=subject, subject_id=sid, action="confirm"))
+                assert r.json() == {"ok": True}
 
-    phone = client.get(f"/sim/{rel}").text
-    assert "सही है" in phone and "80.000 ग्राम" in phone
+    phone = client.get(f"/api/sim/{rel}").json()
+    assert phone["buttons"]["confirm"] == "सही है" and "80.000 ग्राम" in phone["feed"][0]["text"]
     answer_everything()
-    client.post(f"/jobs/{job}/entries", data=dict(kind="receipt", gross="84.3", touch="91", touch_method="xrf", pieces="6"))
-    client.post(f"/jobs/{job}/entries", data=dict(kind="scrap", gross="1.25", touch="91.6", touch_method="declared"))
-    page = client.get(f"/jobs/{job}").text
-    assert "below 91.60" in page and "not tested" in page
+    assert client.get(f"/api/orders/{job}").json()["entries"][0]["ack"] == "confirm"
+    client.post(f"/api/jobs/{job}/entries", json=dict(kind="receipt", gross="84.3", touch="91", touch_method="xrf", pieces="6"))
+    client.post(f"/api/jobs/{job}/entries", json=dict(kind="scrap", gross="1.25", touch="91.6", touch_method="declared"))
+    order = client.get(f"/api/orders/{job}").json()
+    receipt, scrap = order["entries"][1:]
+    assert receipt["touch_bp"] < order["job"]["target_touch_bp"] == 9160  # finished work came back below the agreed touch
+    assert (receipt["pieces"], scrap["touch_method"]) == (6, "declared")  # the scrap was not tested
     answer_everything()
 
-    client.post(f"/jobs/{job}/settlement", data=dict(bhav="7000"))
-    assert "Sent to the karigar" in client.get(f"/jobs/{job}").text
+    assert client.post(f"/api/jobs/{job}/settlement", json=dict(bhav="7000")).status_code == 200
+    order = client.get(f"/api/orders/{job}").json()
+    assert order["status"] == "settlement_sent" and order["settlement"]["ack"] is None and order["upi"] is None
     answer_everything()
-    page = client.get(f"/jobs/{job}").text
-    assert "upi://pay?pa=ravi%40upi" in page and "<svg" in page  # labour 7,200 less 0.144 g at 7,000 = 6,192
-    assert "am=6192.00" in page
+    order = client.get(f"/api/orders/{job}").json()
+    assert order["status"] == "to_pay"
+    assert order["upi"]["link"].startswith("upi://pay?pa=ravi%40upi")  # labour 7,200 less 0.144 g at 7,000 = 6,192
+    assert "am=6192.00" in order["upi"]["link"] and order["upi"]["qr"].startswith("data:image/svg+xml")
 
-    client.post(f"/settlements/1/payment", data=dict(mode="upi", ref="UTR42"))
+    client.post("/api/settlements/1/payment", json=dict(mode="upi", ref="UTR42"))
     answer_everything()
     assert service.status(conn, job) == "done"
-    assert "Bangles" not in client.get("/").text  # finished jobs leave the dashboard
+    assert "Bangles" not in [o["title"] for o in client.get("/api/home").json()["orders"]]  # finished jobs leave the home screen
 
 
-def test_a_shop_cannot_open_another_shops_pages(conn, client):
+def test_a_shop_cannot_open_another_shops_rows(conn, client):
     _, rel, job, _ = shop(conn)
     service.add_jeweller(conn, "Other Shop", "5550000009", "pw2")
-    client.post("/login", data=dict(phone="5550000009", password="pw2"))
-    for path in (f"/jobs/{job}", f"/karigars/{rel}", f"/sim/{rel}"):
-        assert client.get(path).status_code == 303
-    assert "not found" in client.get("/").text
+    client.post("/api/login", json=dict(phone="5550000009", password="pw2"))
+    for path in (f"/api/orders/{job}", f"/api/karigars/{rel}", f"/api/sim/{rel}"):
+        r = client.get(path)
+        assert r.status_code == 400 and "not found" in r.json()["error"], path
