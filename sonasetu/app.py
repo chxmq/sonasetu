@@ -555,7 +555,7 @@ def void_payment(payment_id: int, conn: Conn, me: Me, body: ReasonIn):
 
 @app.post("/api/reminders")
 def run_reminders(conn: Conn, me: Me):
-    """The demo's 'run the reminder check now'. Each reminder goes out at most once a day."""
+    """The home screen's 'Check now'. Each reminder goes out at most once a day."""
     with db.write(conn):
         counts = channel.scan(conn, service.today(), me["id"])
     return dict(counts, whatsapp_on=whatsapp.configured())  # so the screen never says "sent" when nothing can be
@@ -631,7 +631,7 @@ def sim_speech(rel_id: int, conn: Conn, me: Me, subject: str, id: int):
     if not said or not said["text"]:
         raise Refused("Message not found")
     try:
-        return FileResponse(voice.speak(said["text"], channel.media_dir() / "speech", said["lang"] or rel["lang"]))
+        return _audio(voice.speak(said["text"], channel.media_dir() / "speech", said["lang"] or rel["lang"]))
     except voice.Unavailable as e:
         raise Refused(f"Could not make the voice note: {e}") from None
 
@@ -642,7 +642,13 @@ def media(message_id: int, conn: Conn, me: Me):
     m = conn.execute("SELECT media FROM message WHERE id = ? AND jeweller_id = ?", (message_id, me["id"])).fetchone()
     if not m or not m["media"] or m["media"].startswith("wa:") or Path(m["media"]).name != m["media"]:
         raise Refused("Voice note not found")
-    return FileResponse(channel.media_dir() / m["media"])
+    return _audio(channel.media_dir() / m["media"])
+
+
+def _audio(path: Path) -> FileResponse:
+    """Typed from the file's ending: the server image has no system list of file types, and with nosniff set a
+    browser may refuse to play audio sent as application/octet-stream."""
+    return FileResponse(path, media_type=voice.MIME.get(path.suffix, "application/octet-stream"))
 
 
 # --- the scheduler, WhatsApp, health -------------------------------------------------------------

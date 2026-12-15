@@ -37,6 +37,12 @@ def main() -> None:
         ravi = service.add_karigar(conn, shop, "Ravi (demo)", "5550000002", "hi", "karigar", 180_000, "ravi.demo@upi")
         workshop = service.add_karigar(conn, shop, "Subhash Workshop (demo)", "5550000003", "en", "workshop", None, "subhash.demo@upi")
         mohan = service.add_karigar(conn, shop, "Mohan (demo)", "5550000004", "kn", "karigar", 100_000, "mohan.demo@upi")
+        # Challan details. No real PAN has Z as its fourth letter, so this GSTIN cannot belong to anyone.
+        service.update_profile(conn, shop, "demojewellers@upi", "29ZZZZZ9999Z1Z4", "Demo Jewellers, Demo Market, Bengaluru")
+        for rel, cap, where in ((ravi, 180_000, "Ravi (demo), home workshop, Bengaluru"),
+                                (workshop, None, "Subhash Workshop (demo), Bengaluru"),
+                                (mohan, 100_000, "Mohan (demo), home workshop, Bengaluru")):
+            service.update_karigar(conn, shop, rel, cap, None, where, "29")
 
         def karigar_of(rel):
             return conn.execute("SELECT karigar_id FROM relationship WHERE id = ?", (rel,)).fetchone()[0]

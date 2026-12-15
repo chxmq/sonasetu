@@ -153,6 +153,7 @@ def test_the_demo_phone_reads_its_messages_aloud_only_for_its_own_shop(conn, cli
     fake = fake_net({"text-to-speech": {"audios": [base64.b64encode(b"OggS lot").decode()]}})
     r = client.get(url)
     assert r.status_code == 200 and r.content == b"OggS lot" and "24.360" in fake.calls[0].json["text"]
+    assert r.headers["content-type"] == "audio/ogg"
     client.post(f"/api/sim/{rel}/send", data=dict(text="mera hisaab"))
     reply = [m for m in client.get(f"/api/sim/{rel}").json()["feed"] if m["who"] == "bot"][-1]
     assert client.get(f"/api/sim/{rel}/speech?subject=message&id={reply['id']}").status_code == 200

@@ -158,7 +158,8 @@ def test_simulator_answers_typed_questions_and_voice_notes(conn, client, monkeyp
     phone = said(client, rel)
     assert "order 1 ka kya hua" in phone and "काम चल रहा है" in phone
     notes = [m["audio"] for m in client.get(f"/api/sim/{rel}").json()["feed"] if m.get("audio")]
-    assert len(notes) == 2 and client.get(f"/api/media/{notes[-1]}").content == b"OggS"  # the voice notes play back
+    note = client.get(f"/api/media/{notes[-1]}")
+    assert len(notes) == 2 and note.content == b"OggS" and note.headers["content-type"] == "audio/ogg"  # the voice notes play back
 
 
 def test_simulator_refuses_files_that_are_not_voice_notes(conn, client):
