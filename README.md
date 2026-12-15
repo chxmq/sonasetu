@@ -4,6 +4,10 @@ A ledger for gold given to karigars (goldsmiths) for job work. The jeweller writ
 confirms or disputes it on WhatsApp. Built for Tech4Bharat 2026 (Jeweltech, problem 2.2: "Gold given to
 karigars for job-work is tracked on trust, and disputes follow").
 
+**Live demo:** https://sonasetu-85377543368.asia-south1.run.app. Log in with phone `5550000001` and password
+`sonasetu-demo`. The **Karigar's phone** screen is the karigar's side: tap his buttons, ask a question, or send a
+voice note. The demo shop is made up, and it starts fresh whenever the server has been idle.
+
 ## Run it
 
 ```sh

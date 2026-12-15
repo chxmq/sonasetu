@@ -1,0 +1,13 @@
+.git
+.github
+.venv
+.env
+.impeccable
+*.md
+*.db*
+data/
+backups/
+tests/
+web/node_modules
+web/dist
+**/__pycache__

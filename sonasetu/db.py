@@ -283,7 +283,7 @@ def init() -> None:
             conn.execute("PRAGMA foreign_keys = ON")
             if broken := conn.execute("PRAGMA foreign_key_check").fetchall():
                 raise StaleDatabase(f"The upgrade left {len(broken)} broken links. Restore the copy in {backups}.")
-        # WAL does not work on network file shares such as Azure App Service's /home; set SQLITE_JOURNAL=DELETE there.
+        # WAL does not work on network file shares (some hosts' persistent disks); set SQLITE_JOURNAL=DELETE there.
         journal = os.environ.get("SQLITE_JOURNAL", "WAL").upper()
         if journal not in ("WAL", "DELETE"):
             raise ValueError("SQLITE_JOURNAL must be WAL or DELETE")

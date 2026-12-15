@@ -14,5 +14,5 @@ jobs:
       - run: pnpm --dir web build   # type-checks, then builds the app the server serves
       - run: uv sync --locked
       - run: uv run pytest -q
-      - name: requirements.txt matches uv.lock (Azure installs from it)
+      - name: requirements.txt matches uv.lock (the Docker image installs from it)
         run: uv export --no-dev --no-hashes --no-emit-project --quiet | grep -v "^#" | diff - <(grep -v "^#" requirements.txt)

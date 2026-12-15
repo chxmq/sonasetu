@@ -54,51 +54,42 @@ aloud (bulbul:v3) and sent as a WhatsApp voice note after the text. Without the 
 - Claude: create an API key in the Claude Console (platform.claude.com → API keys) and put it in
   `ANTHROPIC_API_KEY`. The model is `claude-haiku-5-5`; a demo costs a few rupees.
 
-## 4. Hosting (Azure App Service, with Azure for Students)
+## 4. Hosting (Google Cloud Run)
 
-1. Activate Azure for Students at azure.microsoft.com/free/students with your college email (no card).
-2. On the laptop: `brew install azure-cli`, then `az login` (opens the browser).
-3. Create the app (names must be unique; pick your own `APP`):
+The `Dockerfile` builds the app and the server into one image. With the gcloud CLI signed in, and a project
+with billing linked:
 
 ```sh
-APP=sonasetu-demo RG=sonasetu LOC=centralindia
-az group create -n $RG -l $LOC
-az appservice plan create -g $RG -n $APP-plan --is-linux --sku B1 -l $LOC
-az webapp create -g $RG -p $APP-plan -n $APP --runtime "PYTHON:3.12"
-az webapp update -g $RG -n $APP --https-only true
-az webapp config set -g $RG -n $APP --always-on true \
-  --startup-file "python -m uvicorn sonasetu.app:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips=*"
-az webapp config appsettings set -g $RG -n $APP --settings SCM_DO_BUILD_DURING_DEPLOYMENT=true \
-  SONASETU_ENV=prod SONASETU_DB=/home/data/sonasetu.db MEDIA_DIR=/home/data/media SQLITE_JOURNAL=DELETE \
-  SEED_DEMO=1 SESSION_SECRET=$(openssl rand -hex 32) CRON_TOKEN=$(openssl rand -hex 24) DEMO_PASSWORD=<choose one>
-# then the keys from .env, the same way: WHATSAPP_TOKEN=... SARVAM_API_KEY=... and so on
-git archive --format zip -o /tmp/sonasetu.zip HEAD
-pnpm --dir web install && pnpm --dir web build && zip -qr /tmp/sonasetu.zip web/dist   # the built app is not in git
-az webapp deploy -g $RG -n $APP --src-path /tmp/sonasetu.zip --type zip
-curl https://$APP.azurewebsites.net/health
+P=<project> R=asia-south1
+gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com --project $P
+gcloud artifacts repositories create cloud-run-source-deploy --repository-format=docker --location=$R --project $P
+gcloud run deploy sonasetu --source . --project $P --region $R --allow-unauthenticated --max-instances 1 \
+  --set-env-vars "SONASETU_ENV=prod,SEED_DEMO=1,DEMO_PASSWORD=<choose one>,SESSION_SECRET=$(openssl rand -hex 32),CRON_TOKEN=$(openssl rand -hex 24)"
+# the keys from .env, whenever you have them:
+gcloud run services update sonasetu --project $P --region $R --update-env-vars SARVAM_API_KEY=...,WHATSAPP_TOKEN=...
 ```
 
-`/home` on App Service survives restarts and redeploys, so the database stays. SQLite's WAL mode does not work
-on that file share, which is why `SQLITE_JOURNAL=DELETE` is set. Keep one instance and one worker.
+Run the same `deploy` line again to ship a new version. `--max-instances 1` keeps a single server, because the
+database is one SQLite file. Cloud Run stops the server when nobody has visited for a while and starts it on
+the next visit, and its disk does not last: every start loads a fresh demo shop (`SEED_DEMO=1`). For real shops,
+run the image where the database file survives restarts (a VM with a disk), still as one instance.
 
-**Shop accounts.** There is no public sign-up. Add each jeweller from a shell on the server (App Service:
-**SSH** in the portal) or locally against the same database:
+**Shop accounts.** There is no public sign-up. Add each jeweller from a shell where the database lives:
 
 ```sh
 python -m sonasetu.admin add-shop "Lakshmi Jewellers" 9845012345   # asks for the password
 python -m sonasetu.admin set-password 9845012345                   # also logs out every session
-python -m sonasetu.admin backup /home/data/manual-copy.db
+python -m sonasetu.admin backup data/manual-copy.db
 python -m sonasetu.admin export-karigar 9876543210 > karigar.json   # a karigar asks what is held about him
 python -m sonasetu.admin forget-karigar 9876543210                 # he asks for his messages to be erased
 ```
 
-**Backups and upgrades.** The server copies the database once a day to `/home/data/backups/` and keeps the
+**Backups and upgrades.** The server copies the database once a day to `backups/` next to it and keeps the
 last 14. When a new version changes the database structure, it upgrades the database on start, after saving a
-copy as `backups/before-schema-N-*.db`.
-Download them now and then with the portal's file browser (Kudu) or `az webapp ssh`.
+copy as `backups/before-schema-N-*.db`. Keep the database on a persistent disk, and copy the backups off it.
 
 ## 5. The reminder schedule
 
 In the GitHub repository settings, add the secrets `APP_URL` (`https://<your app>`, no trailing slash) and
-`CRON_TOKEN` (the same value as on Azure). `.github/workflows/reminders.yml` then runs the deadline check at
-9 AM and 5 PM India time. The dashboard's "Run the reminder check now" button does the same for one shop.
+`CRON_TOKEN` (the same value as on the server). `.github/workflows/reminders.yml` then runs the deadline check at
+9 AM and 5 PM India time. The home screen's "Check now" button does the same for one shop.
